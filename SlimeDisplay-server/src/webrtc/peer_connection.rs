@@ -38,7 +38,7 @@ use crate::streaming::{FrameSubscriber, StreamManager};
 const H264_PAYLOAD_TYPE: u8 = 102;
 /// Constrained Baseline, which every browser offers.
 // TODO: the level (3.1) is too low for 1080p60 on some clients (issue.md #1).
-const H264_FMTP: &str = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f";
+const H264_FMTP: &str = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e02a";
 const ICE_GATHERING_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Error)]
@@ -360,7 +360,7 @@ fn watch_state(
     }));
 }
 
-/// Writes Annex-B H.264 access units to the track until the stream ends.
+/// Writes Annex-B H.264 access units from the native encoder to the track.
 async fn forward_frames(mut frames: FrameSubscriber, track: Arc<TrackLocalStaticSample>) {
     // Durations come from arrival times, because the unit of the native `pts`
     // is not defined by the C ABI.

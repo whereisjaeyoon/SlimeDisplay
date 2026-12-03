@@ -902,14 +902,11 @@ Shutdown Server
 
 ### 11.4 인코딩 및 WebRTC 연동
 
-현재 C ABI는 인코딩된 프레임 데이터를 전달하지만, WebRTC에 바로 넣을 수 있는 형식인지는 실제 인코더 출력 형식에 따라 달라진다.
+VideoToolbox가 출력하는 AVCC H.264 샘플은 C ABI 콜백에서 WebRTC에 필요한 Annex-B 형식으로 변환한다. 키프레임에는 필요한 SPS/PPS도 포함하며, `presentation_time`은 100나노초 단위다.
 
-다음 항목을 별도로 확인해야 한다.
+추가로 검증할 항목:
 
-- H.264 출력 형식 (Annex B 또는 AVCC)
-- SPS/PPS 전달 방식
 - RTP H.264 패킷화
-- Presentation Timestamp의 시간 단위
 - 키프레임 처리
 - WebRTC의 코덱 및 프로파일 협상
 

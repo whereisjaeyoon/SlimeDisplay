@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use axum::{routing::get, Router};
 use tokio::sync::Mutex;
+use tower_http::cors::CorsLayer;
 
 use crate::{
     config::Config,
@@ -28,8 +29,11 @@ pub struct AppState {
 }
 
 pub fn router(state: AppState) -> Router {
+    let cors = CorsLayer::permissive();
+
     Router::new()
         .merge(http::routes())
         .route("/ws/signaling", get(websocket::signaling_handler))
+        .layer(cors)
         .with_state(state)
 }

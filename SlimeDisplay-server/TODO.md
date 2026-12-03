@@ -17,7 +17,7 @@ Ordered roughly by README §13. First milestone: **one client, Full HD, 60 FPS**
   - [ ] Passing `NULL` to `sd_set_encoded_frame_callback` unregisters the callback.
   - [ ] No callback is still running once that call returns. [display/adapter.rs](src/display/adapter.rs) depends on this to free the callback context safely.
   - [ ] Native calls may come from any thread (needed for `unsafe impl Send for NativeAdapter`).
-- [ ] Check what `presentation_time` is measured in and whether frames arrive as Annex-B H.264, which WebRTC needs.
+- [x] Convert VideoToolbox AVCC samples to Annex-B H.264 for WebRTC and document the callback timestamp as 100-nanosecond units.
 
 ## 2. DisplayService
 
