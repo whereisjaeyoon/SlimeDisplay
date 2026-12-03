@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SlimeDisplay WebRTC Test</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <p class="eyebrow">BROWSER TEST CLIENT</p>
+        <h1>SlimeDisplay 연결 테스트</h1>
+      </div>
+      <span id="connection-status" class="status">미연결</span>
+    </header>
+
+    <section class="grid">
+      <aside class="panel">
+        <h2>서버 연결</h2>
+        <label>
+          서버 주소
+          <input id="server-url" type="text" value="http://127.0.0.1:8080" placeholder="http://192.168.0.10:8080">
+        </label>
+        <label>
+          관리 토큰
+          <input id="token" type="password" autocomplete="off" placeholder="SLIMEDISPLAY_TOKEN">
+        </label>
+        <label>
+          ICE 서버 (선택)
+          <input id="ice-servers" type="text" placeholder="stun:stun.l.google.com:19302">
+        </label>
+        <div class="actions">
+          <button id="check-server" class="secondary">서버 확인</button>
+          <button id="connect" class="primary">WebRTC 연결</button>
+          <button id="disconnect" class="danger" disabled>연결 해제</button>
+        </div>
+
+        <div id="server-info" class="info-grid">
+          <span>장치</span><strong id="device-name">—</strong>
+          <span>서버 ID</span><strong id="server-id">—</strong>
+          <span>프로토콜</span><strong id="protocol-version">—</strong>
+          <span>라이브러리</span><strong id="library-version">—</strong>
+        </div>
+
+        <h2>디스플레이 제어</h2>
+        <div class="display-form">
+          <label>너비<input id="width" type="number" value="1920" min="320"></label>
+          <label>높이<input id="height" type="number" value="1080" min="240"></label>
+          <label>FPS<input id="fps" type="number" value="60" min="1" max="120"></label>
+        </div>
+        <div class="actions">
+          <button id="create-display" class="secondary">생성</button>
+          <button id="start-stream" class="secondary">스트림 시작</button>
+          <button id="stop-stream" class="secondary">스트림 정지</button>
+        </div>
+        <p id="display-status" class="notice">디스플레이 상태를 확인할 수 없습니다.</p>
+      </aside>
+
+      <section class="viewer">
+        <div class="viewer-head">
+          <h2>미리보기</h2>
+          <span id="session-id">세션 없음</span>
+        </div>
+        <video id="video" autoplay muted playsinline></video>
+        <div id="video-placeholder">
+          <span>서버에 연결하면 영상을 표시합니다.</span>
+        </div>
+      </section>
+    </section>
+
+    <pre id="log" aria-live="polite"></pre>
+  </main>
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -89,7 +89,7 @@ final class VideoEncoder {
         VTSessionSetProperty(
             session,
             key: kVTCompressionPropertyKey_ProfileLevel,
-            value: kVTProfileLevel_H264_Main_AutoLevel
+            value: kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel
         )
 
         VTSessionSetProperty(

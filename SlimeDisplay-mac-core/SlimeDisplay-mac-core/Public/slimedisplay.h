@@ -82,7 +82,8 @@ sd_stop_encoder(SD_Handle* handle);
 SD_API uint32_t SD_CALL
 sd_get_version(void);
 
-/* presentation_time is in 100-nanosecond units; data is valid during the callback. */
+/* data is an Annex-B H.264 access unit, valid only during the callback.
+ * presentation_time is in 100-nanosecond units. */
 typedef void (*SD_EncodedFrameCallback)(
     const uint8_t* data,
     uint32_t size,

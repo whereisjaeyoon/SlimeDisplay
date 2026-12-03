@@ -204,6 +204,30 @@ public final class SDManagerBridge: NSObject {
         return info.id
     }
 
+    @objc public func getDisplayWidth() -> UInt32 {
+        guard let info = try? manager.getDisplayInfo() else {
+            return 0
+        }
+
+        return info.width
+    }
+
+    @objc public func getDisplayHeight() -> UInt32 {
+        guard let info = try? manager.getDisplayInfo() else {
+            return 0
+        }
+
+        return info.height
+    }
+
+    @objc public func getDisplayFPS() -> UInt32 {
+        guard let info = try? manager.getDisplayInfo() else {
+            return 0
+        }
+
+        return info.fps
+    }
+
     @objc public func startEncoder() -> Int32 {
         do {
             try manager.startEncoder()
@@ -226,17 +250,89 @@ public final class SDManagerBridge: NSObject {
         }
 
         manager.onEncodedFrame = { frame in
+            guard let annexBData = Self.annexBData(
+                from: frame.data,
+                codecConfiguration: frame.codecConfiguration,
+                isKeyframe: frame.isKeyframe
+            ) else {
+                NSLog("[SlimeDisplay] Unable to convert H.264 sample to Annex B")
+                return
+            }
+
             let presentationTime = CMTimeConvertScale(
                 frame.presentationTime,
                 timescale: 10_000_000,
                 method: .default
             )
             callback(
-                frame.data as NSData,
+                annexBData as NSData,
                 presentationTime.value,
                 frame.isKeyframe ? 1 : 0
             )
         }
+    }
+
+    private static func annexBData(
+        from data: Data,
+        codecConfiguration: H264CodecConfiguration,
+        isKeyframe: Bool
+    ) -> Data? {
+        let nalUnitHeaderLength = Int(codecConfiguration.nalUnitHeaderLength)
+        guard (1...4).contains(nalUnitHeaderLength) else {
+            return nil
+        }
+
+        var accessUnit = Data()
+        var containsSPS = false
+        var containsPPS = false
+        var offset = 0
+
+        while offset < data.count {
+            guard data.count - offset >= nalUnitHeaderLength else {
+                return nil
+            }
+
+            var nalUnitLength = 0
+            for byte in data[offset..<(offset + nalUnitHeaderLength)] {
+                nalUnitLength = (nalUnitLength << 8) | Int(byte)
+            }
+            offset += nalUnitHeaderLength
+
+            guard nalUnitLength > 0, data.count - offset >= nalUnitLength else {
+                return nil
+            }
+
+            let nalUnit = data[offset..<(offset + nalUnitLength)]
+            let nalUnitType = nalUnit[nalUnit.startIndex] & 0x1f
+            containsSPS = containsSPS || nalUnitType == 7
+            containsPPS = containsPPS || nalUnitType == 8
+
+            if !isKeyframe || (nalUnitType != 7 && nalUnitType != 8) {
+                accessUnit.append(contentsOf: [0, 0, 0, 1])
+                accessUnit.append(nalUnit)
+            }
+            offset += nalUnitLength
+        }
+
+        guard !accessUnit.isEmpty else {
+            return nil
+        }
+
+        guard isKeyframe else {
+            return accessUnit
+        }
+
+        var annexB = Data()
+        if !containsSPS {
+            annexB.append(contentsOf: [0, 0, 0, 1])
+            annexB.append(codecConfiguration.sps)
+        }
+        if !containsPPS {
+            annexB.append(contentsOf: [0, 0, 0, 1])
+            annexB.append(codecConfiguration.pps)
+        }
+        annexB.append(accessUnit)
+        return annexB
     }
 
     @objc public func startCapture(

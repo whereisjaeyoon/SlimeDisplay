@@ -122,6 +122,9 @@ SD_Result sd_get_virtual_display_info(
     }
 
     info->id = displayID;
+    info->width = [handle->manager getDisplayWidth];
+    info->height = [handle->manager getDisplayHeight];
+    info->refresh_rate = [handle->manager getDisplayFPS];
 
     return SD_SUCCESS;
 }
