@@ -1,5 +1,15 @@
 # SlimeDisplay Server – Technical Design Document (Rust Edition)
 
+API details: [API.md](./API.md)
+```
+cd /SlimeDisplay/SlimeDisplay-server
+
+SLIMEDISPLAY_HTTP_ADDR=127.0.0.1:8080 \
+SLIMEDISPLAY_TOKEN=local-dev-token \
+SLIMEDISPLAY_LIB_DIR=../SlimeDisplay-mac-core/build \
+SLIMEDISPLAY_FRAMEWORK_NAME=SlimeDisplay_mac_core \
+cargo run --features native
+```
 ## 1. Overview
 
 ### 1.1 Purpose
@@ -523,6 +533,11 @@ Requirements:
 
 ### 6.1 HTTP API
 
+The server hosts the control console in `frontend/test.html` at `/`. Open
+`http://<server-address>:8080/` and enter the server access token to manage the
+virtual display and stream, inspect server details, and see active client
+sessions. The page polls display state and sessions every five seconds.
+
 Suggested endpoints:
 
 | Method | Endpoint | Description |
@@ -611,8 +626,19 @@ The discovery implementation must be isolated from the core server logic.
 ### 8.1 macOS
 
 Link against the SlimeDisplay framework and required system libraries in `build.rs`.
+Set `SLIMEDISPLAY_LIB_DIR` to the directory containing the framework. If its
+bundle name is not `SlimeDisplay.framework`, set `SLIMEDISPLAY_FRAMEWORK_NAME`
+to the framework name without the `.framework` suffix.
 
 The framework must be available to the Rust application at runtime.
+
+For example, to run with the macOS framework built in this repository:
+
+```bash
+SLIMEDISPLAY_LIB_DIR="../SlimeDisplay-mac-core/build" \
+SLIMEDISPLAY_FRAMEWORK_NAME="SlimeDisplay_mac_core" \
+cargo run --features native
+```
 
 ### 8.2 Windows
 

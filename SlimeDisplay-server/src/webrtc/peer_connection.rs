@@ -355,7 +355,7 @@ fn watch_state(
                         task.abort();
                     }
                 }
-            }
+            };
         })
     }));
 }

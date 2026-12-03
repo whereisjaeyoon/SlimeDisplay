@@ -1,57 +1,300 @@
 <!doctype html>
-<meta charset="utf-8">
-<title>SlimeDisplay test client</title>
-<p>
-  <input id="host" value="localhost:8080">
-  <input id="token" placeholder="token">
-  <button id="connect">Connect</button>
-  <span id="status"></span>
-</p>
-<video id="video" autoplay playsinline muted style="width: 100%"></video>
-<script>
-  const $ = (id) => document.getElementById(id);
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>SlimeDisplay Console</title>
+  <style>
+    :root {
+      font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #e8edf5;
+      background: #0c111a;
+      font-synthesis: none;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-width: 320px; }
+    button, input { font: inherit; }
+    button {
+      padding: 9px 14px;
+      color: #f5f7fb;
+      background: #26364d;
+      border: 1px solid #3b506c;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: #324967; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    button.primary { background: #176b55; border-color: #248b6d; }
+    button.danger { background: #762f39; border-color: #9c414d; }
+    input {
+      width: 100%;
+      padding: 9px 10px;
+      color: #f5f7fb;
+      background: #101925;
+      border: 1px solid #344256;
+      border-radius: 7px;
+    }
+    label { display: grid; gap: 5px; color: #9eacbf; font-size: 13px; }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 20px max(20px, calc((100% - 1120px) / 2));
+      border-bottom: 1px solid #202b3b;
+      background: #111925;
+    }
+    h1 { margin: 0; font-size: 20px; }
+    h2 { margin: 0 0 16px; font-size: 16px; }
+    main { display: grid; gap: 16px; max-width: 1120px; margin: 0 auto; padding: 22px 20px 36px; }
+    .topline, .actions, .token-row, .session-heading { display: flex; align-items: center; gap: 10px; }
+    .topline { justify-content: space-between; }
+    .connection { display: flex; align-items: center; gap: 8px; color: #9eacbf; font-size: 13px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: #d29d3d; }
+    .dot.online { background: #35c48b; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .card { padding: 18px; border: 1px solid #253247; border-radius: 11px; background: #121b28; }
+    .device-name { margin: 0 0 4px; font-size: 18px; }
+    .muted, .empty { color: #92a0b3; }
+    .muted { font-size: 13px; }
+    .facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 20px; }
+    .fact-label { color: #8290a4; font-size: 12px; }
+    .fact-value { overflow-wrap: anywhere; font-weight: 550; }
+    .token-row { margin-top: 16px; }
+    .token-row input { flex: 1; }
+    .form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .actions { flex-wrap: wrap; margin-top: 16px; }
+    .session-heading { justify-content: space-between; }
+    .session-list { display: grid; gap: 8px; margin-top: 14px; }
+    .session {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 12px;
+      background: #0e1621;
+      border: 1px solid #202c3c;
+      border-radius: 7px;
+    }
+    .session-id { overflow: hidden; font-family: ui-monospace, SFMono-Regular, monospace; text-overflow: ellipsis; white-space: nowrap; }
+    .badge { flex: none; padding: 2px 8px; color: #b7c8df; background: #23344b; border-radius: 20px; font-size: 12px; }
+    #notice { min-height: 23px; color: #a9bad0; font-size: 13px; }
+    #notice.error { color: #ff9a9a; }
+    @media (max-width: 700px) {
+      header { align-items: flex-start; flex-direction: column; }
+      .grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 430px) {
+      .form-grid { grid-template-columns: 1fr; }
+      .token-row { align-items: stretch; flex-direction: column; }
+      .token-row button { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>SlimeDisplay <span class="muted">/ 관리 콘솔</span></h1>
+    <div class="connection"><span id="health-dot" class="dot"></span><span id="health-label">서버 확인 중</span></div>
+  </header>
+  <main>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <div class="grid">
+      <section class="card">
+        <h2>서버 정보</h2>
+        <p id="device-name" class="device-name">불러오는 중…</p>
+        <div class="muted">프로토콜 <span id="protocol-version">—</span> · 라이브러리 <span id="library-version">—</span></div>
+        <div class="facts">
+          <div><div class="fact-label">서버 ID</div><div id="server-id" class="fact-value">—</div></div>
+          <div><div class="fact-label">API 주소</div><div id="api-address" class="fact-value"></div></div>
+        </div>
+        <div class="token-row">
+          <label for="token" style="flex:1">관리 토큰<input id="token" type="password" autocomplete="current-password" placeholder="Bearer token"></label>
+          <button id="save-token">토큰 저장</button>
+        </div>
+      </section>
+      <section class="card">
+        <h2>디스플레이 상태</h2>
+        <p id="display-state" class="device-name">불러오는 중…</p>
+        <div id="display-details" class="muted">—</div>
+        <div class="actions">
+          <button id="refresh">새로고침</button>
+          <button id="start-stream" class="primary">스트림 시작</button>
+          <button id="stop-stream">스트림 중지</button>
+          <button id="destroy-display" class="danger">디스플레이 제거</button>
+        </div>
+      </section>
+    </div>
+    <section class="card">
+      <h2>가상 디스플레이 구성</h2>
+      <div class="form-grid">
+        <label>너비 (px)<input id="width" type="number" min="320" max="7680" value="1920"></label>
+        <label>높이 (px)<input id="height" type="number" min="240" max="4320" value="1080"></label>
+        <label>프레임 속도 (FPS)<input id="fps" type="number" min="1" max="120" value="60"></label>
+      </div>
+      <div class="actions"><button id="create-display" class="primary">디스플레이 생성</button></div>
+    </section>
+    <section class="card">
+      <div class="session-heading">
+        <div><h2 style="margin-bottom:2px">연결된 클라이언트</h2><span id="session-count" class="muted">0개 세션</span></div>
+        <button id="refresh-sessions">세션 새로고침</button>
+      </div>
+      <div id="sessions" class="session-list"><div class="empty">불러오는 중…</div></div>
+    </section>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const tokenInput = $("token");
+    tokenInput.value = localStorage.getItem("slimedisplay-token") || "";
+    $("api-address").textContent = location.host;
 
-  $("connect").onclick = () => {
-    $("connect").disabled = true;
-    const url = `ws://${$("host").value}/ws/signaling?token=${encodeURIComponent($("token").value)}`;
-    const ws = new WebSocket(url);
-    const pc = new RTCPeerConnection();
-    const send = (message) => ws.send(JSON.stringify(message));
-    let sessionId;
-    const pending = []; // candidates gathered before the offer is sent
-    let offerSent = false;
+    function setNotice(message, isError = false) {
+      $("notice").textContent = message;
+      $("notice").classList.toggle("error", isError);
+    }
 
-    pc.addTransceiver("video", { direction: "recvonly" });
-    pc.ontrack = (e) => {
-      $("video").srcObject = e.streams[0] ?? new MediaStream([e.track]);
-    };
-    pc.onconnectionstatechange = () => { $("status").textContent = pc.connectionState; };
-    pc.onicecandidate = (e) => {
-      if (!e.candidate) return;
-      const message = {
-        candidate: e.candidate.candidate,
-        sdp_mid: e.candidate.sdpMid,
-        sdp_mline_index: e.candidate.sdpMLineIndex,
+    async function request(path, { auth = false, ...options } = {}) {
+      const headers = new Headers(options.headers || {});
+      if (options.body) headers.set("Content-Type", "application/json");
+      if (auth) {
+        const token = tokenInput.value.trim();
+        if (!token) throw new Error("관리 토큰을 입력하고 저장하세요.");
+        headers.set("Authorization", `Bearer ${token}`);
+      }
+      const response = await fetch(path, { ...options, headers });
+      if (!response.ok) {
+        let detail = `${response.status} ${response.statusText}`;
+        try {
+          const body = await response.json();
+          if (body.error) detail = body.error;
+        } catch {}
+        throw new Error(detail);
+      }
+      if (response.status === 204) return null;
+      return response.json();
+    }
+
+    async function refreshDevice() {
+      const device = await request("/api/device");
+      $("device-name").textContent = device.name;
+      $("server-id").textContent = device.server_id;
+      $("protocol-version").textContent = device.protocol_version;
+      $("library-version").textContent = device.library_version ?? "알 수 없음";
+      $("health-dot").classList.add("online");
+      $("health-label").textContent = "서버 연결됨";
+    }
+
+    async function refreshDisplay() {
+      const display = await request("/api/display");
+      const stateNames = {
+        Created: "생성됨 · 디스플레이 없음",
+        DisplayReady: "준비됨",
+        Capturing: "캡처 중",
+        Encoding: "스트리밍 중",
+        Stopped: "종료됨",
+        Uninitialized: "초기화되지 않음",
       };
-      if (offerSent) send({ type: "ice-candidate", session_id: sessionId, ...message });
-      else pending.push(message);
-    };
+      $("display-state").textContent = stateNames[display.state] || display.state;
+      const info = display.info;
+      $("display-details").textContent = info
+        ? `ID ${info.id} · ${info.width} × ${info.height} · 주사율 ${info.refresh_rate} Hz`
+        : "생성된 가상 디스플레이가 없습니다.";
+      const exists = Boolean(info);
+      $("create-display").disabled = exists || display.state === "Stopped";
+      $("destroy-display").disabled = !exists;
+      $("start-stream").disabled = !exists || display.state !== "DisplayReady";
+      $("stop-stream").disabled = !["Capturing", "Encoding"].includes(display.state);
+    }
 
-    ws.onopen = () => send({ type: "session-create" });
-    ws.onerror = () => { $("status").textContent = "WebSocket error (check host and token)"; };
-    ws.onmessage = async (event) => {
-      const message = JSON.parse(event.data);
-      if (message.type === "session-create") {
-        sessionId = message.session_id;
-        await pc.setLocalDescription(await pc.createOffer());
-        send({ type: "offer", session_id: sessionId, sdp: pc.localDescription.sdp });
-        offerSent = true;
-        for (const c of pending) send({ type: "ice-candidate", session_id: sessionId, ...c });
-      } else if (message.type === "answer") {
-        await pc.setRemoteDescription({ type: "answer", sdp: message.sdp });
-      } else if (message.type === "error") {
-        $("status").textContent = message.message;
+    async function refreshSessions() {
+      const sessions = await request("/api/sessions", { auth: true });
+      $("session-count").textContent = `${sessions.length}개 세션`;
+      const list = $("sessions");
+      list.replaceChildren();
+      if (!sessions.length) {
+        list.innerHTML = '<div class="empty">현재 연결된 클라이언트 세션이 없습니다.</div>';
+        return;
+      }
+      for (const session of sessions) {
+        const row = document.createElement("div");
+        row.className = "session";
+        const id = document.createElement("span");
+        id.className = "session-id";
+        id.textContent = session.session_id;
+        const state = document.createElement("span");
+        state.className = "badge";
+        state.textContent = session.state;
+        row.append(id, state);
+        list.append(row);
+      }
+    }
+
+    async function refreshAll() {
+      setNotice("");
+      try {
+        await Promise.all([refreshDevice(), refreshDisplay()]);
+        $("health-dot").classList.add("online");
+        $("health-label").textContent = "서버 연결됨";
+      } catch (error) {
+        $("health-dot").classList.remove("online");
+        $("health-label").textContent = "서버 연결 실패";
+        setNotice(error.message, true);
+      }
+      try {
+        await refreshSessions();
+      } catch (error) {
+        $("session-count").textContent = "조회 실패";
+        $("sessions").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
+        if (!tokenInput.value.trim()) setNotice("세션 목록을 보려면 서버 관리 토큰을 입력하세요.", true);
+      }
+    }
+
+    function escapeHtml(value) {
+      return value.replace(/[&<>"']/g, (char) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      })[char]);
+    }
+
+    async function performAction(label, action) {
+      setNotice(`${label} 요청 중…`);
+      try {
+        await action();
+        setNotice(`${label} 완료`);
+        await refreshAll();
+      } catch (error) {
+        setNotice(`${label} 실패: ${error.message}`, true);
+      }
+    }
+
+    $("save-token").onclick = () => {
+      localStorage.setItem("slimedisplay-token", tokenInput.value.trim());
+      setNotice("관리 토큰을 이 브라우저에 저장했습니다.");
+      refreshSessions().catch((error) => setNotice(error.message, true));
+    };
+    $("refresh").onclick = refreshAll;
+    $("refresh-sessions").onclick = () => refreshSessions().catch((error) => setNotice(error.message, true));
+    $("create-display").onclick = () => performAction("디스플레이 생성", async () => {
+      await request("/api/display", {
+        method: "POST",
+        auth: true,
+        body: JSON.stringify({
+          width: Number($("width").value),
+          height: Number($("height").value),
+          fps: Number($("fps").value),
+        }),
+      });
+    });
+    $("destroy-display").onclick = () => {
+      if (confirm("가상 디스플레이를 제거할까요? 실행 중인 스트림도 중지됩니다.")) {
+        performAction("디스플레이 제거", () => request("/api/display", { method: "DELETE", auth: true }));
       }
     };
-  };
-</script>
+    $("start-stream").onclick = () => performAction("스트림 시작", () =>
+      request("/api/stream/start", { method: "POST", auth: true }));
+    $("stop-stream").onclick = () => performAction("스트림 중지", () =>
+      request("/api/stream/stop", { method: "POST", auth: true }));
+
+    refreshAll();
+    setInterval(refreshAll, 5000);
+  </script>
+</body>
+</html>

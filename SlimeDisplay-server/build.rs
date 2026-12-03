@@ -4,6 +4,7 @@
 //! Environment variables:
 //! - `SLIMEDISPLAY_LIB_DIR`: directory containing `SlimeDisplay.lib`/`.dll` (Windows)
 //!   or `SlimeDisplay.framework` (macOS).
+//! - `SLIMEDISPLAY_FRAMEWORK_NAME`: framework name without `.framework` (macOS).
 //! - `SLIMEDISPLAY_INCLUDE_DIR`: directory containing `slimedisplay.h` (bindgen only).
 
 use std::env;
@@ -11,6 +12,7 @@ use std::env;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=SLIMEDISPLAY_LIB_DIR");
+    println!("cargo:rerun-if-env-changed=SLIMEDISPLAY_FRAMEWORK_NAME");
     println!("cargo:rerun-if-env-changed=SLIMEDISPLAY_INCLUDE_DIR");
 
     if env::var_os("CARGO_FEATURE_NATIVE").is_none() {
@@ -38,11 +40,13 @@ fn link_native() {
             println!("cargo:rustc-link-lib=dylib=SlimeDisplay");
         }
         "macos" => {
+            let framework_name = env::var("SLIMEDISPLAY_FRAMEWORK_NAME")
+                .unwrap_or_else(|_| "SlimeDisplay".to_owned());
             if let Some(dir) = &lib_dir {
                 println!("cargo:rustc-link-search=framework={dir}");
                 println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
             }
-            println!("cargo:rustc-link-lib=framework=SlimeDisplay");
+            println!("cargo:rustc-link-lib=framework={framework_name}");
             for framework in [
                 "Foundation",
                 "CoreGraphics",

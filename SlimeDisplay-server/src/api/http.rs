@@ -3,7 +3,7 @@
 use axum::{
     extract::State,
     http::{header::AUTHORIZATION, HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -20,15 +20,22 @@ use crate::{
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/", get(index))
         .route("/api/health", get(health))
         .route("/api/device", get(device))
         .route(
             "/api/display",
-            get(get_display).post(create_display).delete(destroy_display),
+            get(get_display)
+                .post(create_display)
+                .delete(destroy_display),
         )
         .route("/api/stream/start", post(start_stream))
         .route("/api/stream/stop", post(stop_stream))
         .route("/api/sessions", get(list_sessions))
+}
+
+async fn index() -> Html<&'static str> {
+    Html(include_str!("../../frontend/test.html"))
 }
 
 #[derive(Debug)]
