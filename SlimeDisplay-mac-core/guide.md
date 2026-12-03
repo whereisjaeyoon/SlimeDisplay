@@ -160,7 +160,7 @@ To stop, stop capture, shut down the encoder, and then remove the virtual displa
 - SDP/ICE signaling and session connection management
 - Frame-loss handling, retransmission, congestion control, and bitrate adjustment
 - A Client in a separate process and real network-receiver tests
-- Implementation of every public C API declaration and C ABI connection for the encoded-frame callback
+- Verification of error-code mapping across the complete C API
 - Verification of OS-version compatibility and distribution feasibility for runtime access to `CGVirtualDisplay`
 
 ## 10. Build and Run

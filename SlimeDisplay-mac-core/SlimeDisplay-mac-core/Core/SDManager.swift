@@ -217,6 +217,28 @@ public final class SDManagerBridge: NSObject {
         manager.stopEncoder()
     }
 
+    @objc public func setEncodedFrameCallback(
+        _ callback: ((NSData, Int64, Int32) -> Void)?
+    ) {
+        guard let callback else {
+            manager.onEncodedFrame = nil
+            return
+        }
+
+        manager.onEncodedFrame = { frame in
+            let presentationTime = CMTimeConvertScale(
+                frame.presentationTime,
+                timescale: 10_000_000,
+                method: .default
+            )
+            callback(
+                frame.data as NSData,
+                presentationTime.value,
+                frame.isKeyframe ? 1 : 0
+            )
+        }
+    }
+
     @objc public func startCapture(
         _ completion: @escaping (Int32) -> Void
     ) {

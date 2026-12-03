@@ -1,10 +1,19 @@
 #import "SDAPI.h"
 #import "SlimeDisplay_mac_core-Swift.h"
 
+#include <memory>
+#include <mutex>
 #include <new>
+
+struct SD_CallbackState {
+    std::mutex mutex;
+    SD_EncodedFrameCallback callback = nullptr;
+    void* user_data = nullptr;
+};
 
 struct SD_Handle {
     SDManagerBridge* manager;
+    std::shared_ptr<SD_CallbackState> callback_state;
 };
 
 SD_Result sd_create(SD_Handle** handle)
@@ -19,6 +28,13 @@ SD_Result sd_create(SD_Handle** handle)
         SD_Handle* instance = new (std::nothrow) SD_Handle();
 
         if (instance == nullptr) {
+            return SD_ERROR_INTERNAL;
+        }
+
+        try {
+            instance->callback_state = std::make_shared<SD_CallbackState>();
+        } catch (...) {
+            delete instance;
             return SD_ERROR_INTERNAL;
         }
 
@@ -43,6 +59,13 @@ void sd_destroy(SD_Handle* handle)
         return;
     }
 
+    {
+        std::lock_guard<std::mutex> lock(handle->callback_state->mutex);
+        handle->callback_state->callback = nullptr;
+        handle->callback_state->user_data = nullptr;
+    }
+
+    [handle->manager setEncodedFrameCallback:nil];
     [handle->manager destroyDisplay];
 
     handle->manager = nil;
@@ -161,6 +184,63 @@ SD_Result sd_stop_encoder(SD_Handle* handle)
     }
 
     [handle->manager stopEncoder];
+
+    return SD_SUCCESS;
+}
+
+uint32_t sd_get_version(void)
+{
+    return 0;
+}
+
+SD_Result sd_set_encoded_frame_callback(
+    SD_Handle* handle,
+    SD_EncodedFrameCallback callback,
+    void* user_data)
+{
+    if (handle == nullptr) {
+        return SD_ERROR_INVALID_ARGUMENT;
+    }
+
+    const std::shared_ptr<SD_CallbackState> callbackState =
+        handle->callback_state;
+    {
+        std::lock_guard<std::mutex> lock(callbackState->mutex);
+        callbackState->callback = callback;
+        callbackState->user_data = callback == nullptr ? nullptr : user_data;
+    }
+
+    if (callback == nullptr) {
+        [handle->manager setEncodedFrameCallback:nil];
+        return SD_SUCCESS;
+    }
+
+    [handle->manager setEncodedFrameCallback:^(
+        NSData* data,
+        int64_t presentationTime,
+        int32_t isKeyframe) {
+        if (data.length > UINT32_MAX) {
+            return;
+        }
+
+        SD_EncodedFrameCallback frameCallback = nullptr;
+        void* frameUserData = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(callbackState->mutex);
+            frameCallback = callbackState->callback;
+            frameUserData = callbackState->user_data;
+        }
+
+        if (frameCallback != nullptr) {
+            frameCallback(
+                static_cast<const uint8_t*>(data.bytes),
+                static_cast<uint32_t>(data.length),
+                presentationTime,
+                isKeyframe,
+                frameUserData
+            );
+        }
+    }];
 
     return SD_SUCCESS;
 }

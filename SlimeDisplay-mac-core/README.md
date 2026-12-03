@@ -59,7 +59,8 @@ SDManagerBridge / SDManager
 - Virtual display creation is experimental and accesses `CGVirtualDisplay`-family types through `NSClassFromString` and the Objective-C runtime. It may be fragile across macOS versions and may have distribution-policy limitations, so compatibility and distribution feasibility need separate verification.
 - Screen capture requires macOS Screen Recording permission. Capture cannot start if permission is denied or the display cannot be found.
 - The current source does not include WebSocket signaling, WebRTC transport, or a browser connection. End-to-end delivery of encoder output as a real network stream is therefore not yet implemented.
-- The public C headers declare encoded-frame callback registration and version lookup, but `SDAPI.mm` does not currently implement those functions. The complete C API implementation and error-code mapping require further verification.
+- `sd_set_encoded_frame_callback` passes H.264 data, a PTS in 100-nanosecond units, and the keyframe flag to the C callback; pass `nullptr` to unregister it. `sd_get_version` currently returns `0` because no shared versioning scheme has been defined.
+- Error-code mapping across the complete C API still requires further verification.
 
 ## Build
 
