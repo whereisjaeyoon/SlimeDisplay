@@ -46,6 +46,35 @@ bool FrameTraceEnabled()
     return enabled;
 }
 
+HRESULT SubmitInput(
+    IMFTransform* transform,
+    IMFSample* inputSample,
+    int64_t presentationTime)
+{
+    const bool frameTraceEnabled = FrameTraceEnabled();
+    const auto submitStartedAt = frameTraceEnabled
+        ? std::chrono::steady_clock::now()
+        : std::chrono::steady_clock::time_point{};
+    const HRESULT result = transform->ProcessInput(
+        0,
+        inputSample,
+        0);
+    if (frameTraceEnabled) {
+        const double submitMilliseconds =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - submitStartedAt).count();
+        wchar_t trace[256]{};
+        swprintf_s(
+            trace,
+            L"SlimeDisplayFrame stage=encoder_submit capture_timestamp_100ns=%lld encode_submit_ms=%.3f status=0x%08lX\n",
+            presentationTime,
+            submitMilliseconds,
+            static_cast<unsigned long>(result));
+        OutputDebugStringW(trace);
+    }
+    return result;
+}
+
 constexpr GUID kLowLatencyCodecProperty{
     0x9d3ecd55, 0x89e8, 0x490a,
     {0x97, 0x0a, 0x0c, 0x95, 0x48, 0xd5, 0xa5, 0x6e}};
@@ -845,7 +874,10 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
                 const auto encodeStartedWallClock =
                     std::chrono::system_clock::now();
                 if (SUCCEEDED(hr)) {
-                    hr = transform->ProcessInput(0, inputSample.Get(), 0);
+                    hr = SubmitInput(
+                        transform.Get(),
+                        inputSample.Get(),
+                        frame.presentation_time);
                     if (SUCCEEDED(hr)) {
                         encodeTimings[frame.presentation_time] = {
                             frame.enqueued_at,
@@ -915,7 +947,10 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
                 const auto encodeStartedAt = std::chrono::steady_clock::now();
                 const auto encodeStartedWallClock =
                     std::chrono::system_clock::now();
-                hr = transform->ProcessInput(0, inputSample.Get(), 0);
+                hr = SubmitInput(
+                    transform.Get(),
+                    inputSample.Get(),
+                    frame.presentation_time);
                 if (SUCCEEDED(hr)) {
                     encodeTimings[frame.presentation_time] = {
                         frame.enqueued_at,
@@ -946,7 +981,10 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
                     const auto encodeStartedAt = std::chrono::steady_clock::now();
                     const auto encodeStartedWallClock =
                         std::chrono::system_clock::now();
-                    hr = transform->ProcessInput(0, inputSample.Get(), 0);
+                    hr = SubmitInput(
+                        transform.Get(),
+                        inputSample.Get(),
+                        frame.presentation_time);
                     if (SUCCEEDED(hr)) {
                         encodeTimings[frame.presentation_time] = {
                             frame.enqueued_at,

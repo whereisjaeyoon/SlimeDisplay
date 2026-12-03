@@ -206,6 +206,17 @@ implementation does not access the VDD driver's internal SwapChain. The
 streaming test viewer renders decoded NV12 directly to a DXGI swap chain when
 supported, falling back to CPU conversion and GDI otherwise.
 
+### Frame Timing Diagnostics
+
+Set `SLIMEDISPLAY_FRAME_TRACE=1` before launching the test app and inspect the
+Visual Studio Debug output. `capture_config` reports the requested FPS and
+capture backend; `capture` reports frame intervals and capture work time.
+`capture_callback` reports the interval and duration for handing a frame to
+the encoder queue. `encoder_submit` reports the Media Foundation
+`ProcessInput` call duration and HRESULT. Compare these with the encoder queue
+wait and drop count in `encoder` rows to distinguish capture, queue, and encoder
+submission delays.
+
 ## 6. Build
 
 - Open the existing `SlimeDisplay.sln` in Visual Studio 18 with the v145

@@ -527,6 +527,19 @@ void CaptureManager::run(
                 ? L"CaptureManager: GPU NV12 conversion enabled.\n"
                 : L"CaptureManager: using BGRA CPU fallback.\n");
     }
+    const bool frameTraceEnabled = FrameTraceEnabled();
+    if (frameTraceEnabled) {
+        wchar_t trace[256]{};
+        swprintf_s(
+            trace,
+            L"SlimeDisplayFrame stage=capture_config width=%u height=%u requested_fps=%u target_frame_interval_ms=%.3f capture_backend=%ls\n",
+            static_cast<unsigned int>(width),
+            static_cast<unsigned int>(height),
+            static_cast<unsigned int>(fps),
+            1000.0 / static_cast<double>(fps),
+            useDxgi ? L"dxgi" : L"gdi");
+        OutputDebugStringW(trace);
+    }
     CaptureResources resources;
     if (!useDxgi) {
         if (!search.found ||
@@ -581,7 +594,14 @@ void CaptureManager::run(
     const auto frameInterval = std::chrono::nanoseconds(
         1000000000ULL / fps);
     auto nextFrame = startTime;
+    auto previousCaptureTimestamp100ns = int64_t{0};
+    bool hasPreviousCaptureTimestamp = false;
+    auto previousCallbackStartedAt = std::chrono::steady_clock::time_point{};
+    bool hasPreviousCallback = false;
     while (running_) {
+        const auto captureAttemptStartedAt = frameTraceEnabled
+            ? std::chrono::steady_clock::now()
+            : std::chrono::steady_clock::time_point{};
         bool isNv12 = false;
         if (useDxgi) {
             const HRESULT result =
@@ -634,21 +654,61 @@ void CaptureManager::run(
         const int64_t presentationTime =
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 elapsed).count() / 100;
-        if (FrameTraceEnabled()) {
+        const bool hasCaptureInterval = hasPreviousCaptureTimestamp;
+        double captureIntervalMilliseconds = 0.0;
+        if (frameTraceEnabled) {
+            if (hasCaptureInterval) {
+                captureIntervalMilliseconds =
+                    static_cast<double>(
+                        presentationTime - previousCaptureTimestamp100ns) /
+                    10000.0;
+            }
+            previousCaptureTimestamp100ns = presentationTime;
+            hasPreviousCaptureTimestamp = true;
+
             const double monotonicMilliseconds =
                 std::chrono::duration<double, std::milli>(
                     captureCompletedAt.time_since_epoch()).count();
             const double wallClockMilliseconds =
                 std::chrono::duration<double, std::milli>(
                     captureCompletedWallClock.time_since_epoch()).count();
-            wchar_t trace[256]{};
+            const double captureWorkMilliseconds =
+                std::chrono::duration<double, std::milli>(
+                    captureCompletedAt - captureAttemptStartedAt).count();
+            wchar_t interval[32] = L"n/a";
+            if (hasCaptureInterval) {
+                swprintf_s(
+                    interval,
+                    L"%.3f",
+                    captureIntervalMilliseconds);
+            }
+            wchar_t trace[384]{};
             swprintf_s(
                 trace,
-                L"SlimeDisplayFrame stage=capture capture_timestamp_100ns=%lld capture_completed_monotonic_ms=%.3f capture_completed_unix_ms=%.3f\n",
+                L"SlimeDisplayFrame stage=capture capture_timestamp_100ns=%lld capture_completed_monotonic_ms=%.3f capture_completed_unix_ms=%.3f capture_work_ms=%.3f capture_interval_ms=%ls\n",
                 presentationTime,
                 monotonicMilliseconds,
-                wallClockMilliseconds);
+                wallClockMilliseconds,
+                captureWorkMilliseconds,
+                interval);
             OutputDebugStringW(trace);
+        }
+
+        const auto callbackStartedAt = frameTraceEnabled
+            ? std::chrono::steady_clock::now()
+            : std::chrono::steady_clock::time_point{};
+        const auto callbackStartedWallClock = frameTraceEnabled
+            ? std::chrono::system_clock::now()
+            : std::chrono::system_clock::time_point{};
+        double callbackIntervalMilliseconds = 0.0;
+        if (frameTraceEnabled) {
+            if (hasPreviousCallback) {
+                callbackIntervalMilliseconds =
+                    std::chrono::duration<double, std::milli>(
+                        callbackStartedAt - previousCallbackStartedAt).count();
+            }
+            previousCallbackStartedAt = callbackStartedAt;
+            hasPreviousCallback = true;
         }
         try {
             callback(pixels, isNv12, presentationTime);
@@ -658,6 +718,35 @@ void CaptureManager::run(
             last_result_ = SD_ERROR_INTERNAL;
             running_ = false;
             break;
+        }
+        if (frameTraceEnabled) {
+            const auto callbackEndedAt = std::chrono::steady_clock::now();
+            wchar_t callbackInterval[32] = L"n/a";
+            if (callbackIntervalMilliseconds > 0.0) {
+                swprintf_s(
+                    callbackInterval,
+                    L"%.3f",
+                    callbackIntervalMilliseconds);
+            }
+            const double callbackDurationMilliseconds =
+                std::chrono::duration<double, std::milli>(
+                    callbackEndedAt - callbackStartedAt).count();
+            const double callbackStartedMonotonicMilliseconds =
+                std::chrono::duration<double, std::milli>(
+                    callbackStartedAt.time_since_epoch()).count();
+            const double callbackStartedUnixMilliseconds =
+                std::chrono::duration<double, std::milli>(
+                    callbackStartedWallClock.time_since_epoch()).count();
+            wchar_t trace[448]{};
+            swprintf_s(
+                trace,
+                L"SlimeDisplayFrame stage=capture_callback capture_timestamp_100ns=%lld frame_status=complete capture_callback_entry_monotonic_ms=%.3f capture_callback_entry_unix_ms=%.3f capture_callback_interval_ms=%ls capture_callback_duration_ms=%.3f\n",
+                presentationTime,
+                callbackStartedMonotonicMilliseconds,
+                callbackStartedUnixMilliseconds,
+                callbackInterval,
+                callbackDurationMilliseconds);
+            OutputDebugStringW(trace);
         }
 
         nextFrame += frameInterval;

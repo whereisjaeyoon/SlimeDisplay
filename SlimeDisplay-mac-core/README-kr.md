@@ -58,6 +58,9 @@ SDManagerBridge / SDManager
 `SLIMEDISPLAY_FRAME_TRACE=1`을 설정하고 Xcode 콘솔을 확인합니다. 캡처 및 인코더
 로그는 같은 `capture_timestamp_100ns` PTS를 포함하며, 캡처 간격, VideoToolbox
 처리 중 프레임 수, 캡처 완료/인코딩 출력의 monotonic 및 Unix 시각을 기록합니다.
+`capture_callback` 로그는 ScreenCaptureKit 콜백 간격·상태·처리 시간을 기록하며,
+처리 시간에는 인코더 제출 호출이 포함됩니다. `encoder_submit` 로그는 동기식
+VideoToolbox 프레임 제출 호출 자체의 소요 시간을 기록합니다.
 macOS 네이티브 백엔드를 사용하는 경우 Rust 서버 공통 로그에서도 인코더 콜백부터
 WebRTC 트랙 전달까지의 지연과 `write_sample` 소요 시간을 확인할 수 있습니다.
 

@@ -206,6 +206,16 @@ CPU 변환으로 대체한다. 현재는 NV12 텍스처를 Media Foundation 인�
 않는다. 스트리밍 테스트 뷰어는 지원되는 GPU에서 NV12를 DXGI swap chain에
 직접 렌더링하고, 지원되지 않으면 기존 CPU 변환과 GDI 표시를 사용한다.
 
+### 프레임 타이밍 진단
+
+테스트 앱을 실행하기 전에 `SLIMEDISPLAY_FRAME_TRACE=1`을 설정하고 Visual
+Studio의 Debug 출력 창을 확인합니다. `capture_config`는 요청 FPS와 캡처
+백엔드를, `capture`는 프레임 간격과 캡처 작업 시간을 기록합니다.
+`capture_callback`은 인코더 큐에 프레임을 넘기는 콜백의 간격과 소요 시간을,
+`encoder_submit`은 Media Foundation `ProcessInput` 호출 시간과 HRESULT를
+기록합니다. `encoder` 행의 큐 대기 시간과 드롭 수를 함께 확인하면 캡처,
+인코더 큐, 인코더 제출 지연을 구분하는 데 도움이 됩니다.
+
 ## 6. 빌드
 
 - Visual Studio 18에서 v145 도구 집합을 사용해 기존 `SlimeDisplay.sln`을 연다.

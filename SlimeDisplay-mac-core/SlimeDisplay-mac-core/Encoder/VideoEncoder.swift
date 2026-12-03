@@ -154,6 +154,9 @@ final class VideoEncoder {
 
         let duration = CMSampleBufferGetDuration(sampleBuffer)
 
+        let encodeSubmissionStartedMonotonicMs = frameTraceEnabled
+            ? ProcessInfo.processInfo.systemUptime * 1000
+            : 0
         let result = VTCompressionSessionEncodeFrame(
             session,
             imageBuffer: imageBuffer,
@@ -163,6 +166,16 @@ final class VideoEncoder {
             sourceFrameRefcon: nil,
             infoFlagsOut: nil
         )
+        if frameTraceEnabled {
+            let encodeSubmissionMs =
+                ProcessInfo.processInfo.systemUptime * 1000 -
+                encodeSubmissionStartedMonotonicMs
+            NSLog(
+                "SlimeDisplayFrame stage=encoder_submit capture_timestamp_100ns=%lld encode_submit_ms=%.3f",
+                presentationTime100ns,
+                encodeSubmissionMs
+            )
+        }
 
         guard result == noErr else {
             timingLock.lock()

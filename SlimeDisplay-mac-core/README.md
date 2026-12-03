@@ -58,6 +58,9 @@ For frame timing diagnostics, set `SLIMEDISPLAY_FRAME_TRACE=1` before launching
 the test app and inspect its Xcode console. Capture and encoder lines include the
 same `capture_timestamp_100ns` PTS, capture intervals, encoder in-flight depth,
 and monotonic/Unix timestamps for capture completion and VideoToolbox output.
+`capture_callback` lines report ScreenCaptureKit callback intervals, statuses,
+and callback durations (including the encoder submission call);
+`encoder_submit` lines report the synchronous VideoToolbox submission duration.
 The Rust server's shared tracing reports callback-to-WebRTC handoff and
 `write_sample` duration when the native macOS backend is used.
 
