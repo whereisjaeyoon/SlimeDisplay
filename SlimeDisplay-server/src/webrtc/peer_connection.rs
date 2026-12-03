@@ -130,8 +130,8 @@ impl PeerConnectionManager {
         }
 
         // The lock is released here: negotiation must not block other sessions.
-        let connection = self.new_connection().await?;
-        let (answer, frame_task) = match self.negotiate(session_id, &connection, sdp).await {
+        let connection = self.new_connection().await?; //H.264(영상압축형식)만 등록한 연결 만들기
+        let (answer, frame_task) = match self.negotiate(session_id, &connection, sdp).await {//영상보낼 트랙 만들고, offer적용 및 answer만들고, ICE candidate max3sec를 answer에 담고, 대기
             Ok(result) => result,
             Err(e) => {
                 let _ = connection.close().await;
@@ -231,7 +231,7 @@ impl PeerConnectionManager {
         Ok((answer.sdp, frame_task))
     }
 
-    pub async fn add_ice_candidate(
+    pub async fn add_ice_candidate( 
         &self,
         session_id: &str,
         candidate: &str,
@@ -322,7 +322,7 @@ fn h264_capability() -> RTCRtpCodecCapability {
 }
 
 /// Mirrors the connection state into the session and stops sending when it dies.
-fn watch_state(
+fn watch_state(//연결 상태 바뀔때 호출, connected면 깨우고 failed/closed면 전송중단
     connection: &RTCPeerConnection,
     sessions: Weak<Sessions>,
     session_id: String,
@@ -361,7 +361,7 @@ fn watch_state(
 }
 
 /// Writes Annex-B H.264 access units to the track until the stream ends.
-async fn forward_frames(mut frames: FrameSubscriber, track: Arc<TrackLocalStaticSample>) {
+async fn forward_frames(mut frames: FrameSubscriber, track: Arc<TrackLocalStaticSample>) {//프레임 받아 트랙에 쓰기
     // Durations come from arrival times, because the unit of the native `pts`
     // is not defined by the C ABI.
     let mut previous: Option<Instant> = None;
