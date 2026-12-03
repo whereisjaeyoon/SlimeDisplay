@@ -3,6 +3,7 @@
 #include "slimedisplay.h"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -27,6 +28,10 @@ private:
         std::vector<uint8_t> pixels;
         bool is_nv12;
         int64_t presentation_time;
+        std::chrono::steady_clock::time_point enqueued_at{};
+        std::chrono::steady_clock::time_point dequeued_at{};
+        size_t queue_depth = 0;
+        uint64_t queue_drop_count = 0;
     };
 
     void run(uint32_t width, uint32_t height, uint32_t fps);
@@ -37,6 +42,7 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable condition_;
     std::deque<Frame> frames_;
+    uint64_t dropped_frames_ = 0;
     SD_EncodedFrameCallback callback_ = nullptr;
     void* callback_user_data_ = nullptr;
     bool startup_complete_ = false;

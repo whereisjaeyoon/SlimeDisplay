@@ -741,6 +741,15 @@ Key metrics to measure:
 - Frame queue depth
 - CPU and GPU utilization
 
+For a diagnostic run, set `RUST_LOG=debug` to log each encoded frame's capture PTS,
+Rust callback-to-WebRTC handoff delay, `write_sample` duration, ingest queue depth,
+and cumulative ingest drops. On Windows, set `SLIMEDISPLAY_FRAME_TRACE=1` before
+starting the server and capture the process's Output/Debug output to log the native
+encoder queue wait, input preparation, encode start/end, and native queue drops.
+Match both logs by `capture_timestamp_100ns`; this PTS is relative to the capture
+session. The `_unix_ms` timestamps can be compared across the native trace and
+Rust logs; monotonic timestamps are local to the Windows process.
+
 ---
 
 ## 11. Important Design Constraints

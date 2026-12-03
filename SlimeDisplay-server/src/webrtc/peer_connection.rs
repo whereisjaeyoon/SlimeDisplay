@@ -4,7 +4,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Weak,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use ::webrtc::{
@@ -365,20 +365,53 @@ async fn forward_frames(mut frames: FrameSubscriber, track: Arc<TrackLocalStatic
     // Durations come from arrival times, because the unit of the native `pts`
     // is not defined by the C ABI.
     let mut previous: Option<Instant> = None;
+    let mut previous_callback: Option<Instant> = None;
     while let Some(frame) = frames.recv().await {
         let now = Instant::now();
+        let callback_to_send = now.duration_since(frame.callback_received_at);
+        let callback_interval =
+            previous_callback.map(|at| frame.callback_received_at.saturating_duration_since(at));
+        previous_callback = Some(frame.callback_received_at);
         let duration = previous
             .map_or(Duration::from_millis(16), |at| now - at)
             .min(Duration::from_secs(1));
         previous = Some(now);
 
+        let send_started_at = SystemTime::now();
+        let send_started_unix_ms =
+            send_started_at.duration_since(SystemTime::UNIX_EPOCH);
+        let write_started = Instant::now();
         let sample = Sample {
             data: frame.data,
             duration,
             ..Default::default()
         };
-        if let Err(e) = track.write_sample(&sample).await {
-            warn!(error = %e, "failed to send video sample");
+        let result = track.write_sample(&sample).await;
+        let write_duration = write_started.elapsed();
+        let send_completed_at = SystemTime::now();
+        let send_completed_unix_ms =
+            send_completed_at.duration_since(SystemTime::UNIX_EPOCH);
+        debug!(
+            capture_timestamp_100ns = frame.pts,
+            send_started_unix_ms = ?send_started_unix_ms
+                .map(|timestamp| timestamp.as_secs_f64() * 1000.0),
+            send_completed_unix_ms = ?send_completed_unix_ms
+                .map(|timestamp| timestamp.as_secs_f64() * 1000.0),
+            callback_to_send_ms = callback_to_send.as_secs_f64() * 1000.0,
+            callback_interval_ms = callback_interval
+                .map(|interval| interval.as_secs_f64() * 1000.0),
+            track_write_ms = write_duration.as_secs_f64() * 1000.0,
+            ingest_queue_depth = frame.ingest_queue_depth,
+            ingest_queue_drops = frame.ingest_queue_drops,
+            is_keyframe = frame.is_keyframe,
+            "WebRTC frame forwarding metrics"
+        );
+        if let Err(e) = result {
+            warn!(
+                capture_timestamp_100ns = frame.pts,
+                error = %e,
+                "failed to send video sample"
+            );
         }
     }
 }

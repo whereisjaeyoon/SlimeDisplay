@@ -8,6 +8,10 @@ final class ScreenCaptureManager:
     SCStreamDelegate
 {
     private var stream: SCStream?
+    private var previousCaptureTimestamp100ns: Int64?
+    private let frameTraceEnabled =
+        ProcessInfo.processInfo.environment["SLIMEDISPLAY_FRAME_TRACE"]
+            .map { $0 != "0" } ?? false
 
     var onFrame: ((CMSampleBuffer) -> Void)?
 
@@ -17,6 +21,7 @@ final class ScreenCaptureManager:
         height: Int,
         fps: Int
     ) async throws {
+        previousCaptureTimestamp100ns = nil
 
         let content = try await SCShareableContent
             .excludingDesktopWindows(
@@ -68,6 +73,7 @@ final class ScreenCaptureManager:
 
         try await stream.stopCapture()
         self.stream = nil
+        previousCaptureTimestamp100ns = nil
     }
 
     func stream(
@@ -88,6 +94,33 @@ final class ScreenCaptureManager:
               let frameStatus = SCFrameStatus(rawValue: statusValue),
               frameStatus == .complete else {
             return
+        }
+
+        let presentationTime = CMTimeConvertScale(
+            CMSampleBufferGetPresentationTimeStamp(sampleBuffer),
+            timescale: 10_000_000,
+            method: .default
+        ).value
+        let captureCompletedMonotonicMs =
+            ProcessInfo.processInfo.systemUptime * 1000
+        let captureCompletedUnixMs =
+            Date().timeIntervalSince1970 * 1000
+        let captureIntervalMs = previousCaptureTimestamp100ns.map {
+            Double(presentationTime - $0) / 10_000
+        }
+        previousCaptureTimestamp100ns = presentationTime
+
+        if frameTraceEnabled {
+            let interval = captureIntervalMs.map {
+                String(format: "%.3f", $0)
+            } ?? "n/a"
+            NSLog(
+                "SlimeDisplayFrame stage=capture capture_timestamp_100ns=%lld capture_completed_monotonic_ms=%.3f capture_completed_unix_ms=%.3f capture_interval_ms=%@ capture_stream_queue_depth=3",
+                presentationTime,
+                captureCompletedMonotonicMs,
+                captureCompletedUnixMs,
+                interval as NSString
+            )
         }
 
         onFrame?(sampleBuffer)

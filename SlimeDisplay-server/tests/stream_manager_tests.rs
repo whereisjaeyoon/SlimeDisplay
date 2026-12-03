@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use slime_display_server::streaming::{EncodedFrame, StreamManager};
@@ -9,6 +9,9 @@ fn frame(pts: i64, is_keyframe: bool) -> EncodedFrame {
         data: Bytes::from_static(b"\x00\x00\x00\x01"),
         pts,
         is_keyframe,
+        callback_received_at: Instant::now(),
+        ingest_queue_depth: 0,
+        ingest_queue_drops: 0,
     }
 }
 

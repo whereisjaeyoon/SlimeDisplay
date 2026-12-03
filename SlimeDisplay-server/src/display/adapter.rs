@@ -53,9 +53,12 @@ mod native {
         ffi::c_void,
         ptr::{self, NonNull},
         slice,
+        sync::atomic::{AtomicU64, Ordering},
+        time::Instant,
     };
 
     use bytes::Bytes;
+    use tracing::warn;
 
     use super::{DisplayBackend, FrameSink};
     use crate::{
@@ -67,6 +70,7 @@ mod native {
     /// Passed to the native library as `user_data`. Boxed so its address stays stable.
     struct CallbackContext {
         sink: FrameSink,
+        queue_drops: AtomicU64,
     }
 
     /// Owns the native `SD_Handle` and the callback context.
@@ -153,7 +157,10 @@ mod native {
                 return Ok(());
             };
 
-            let ctx = Box::new(CallbackContext { sink });
+            let ctx = Box::new(CallbackContext {
+                sink,
+                queue_drops: AtomicU64::new(0),
+            });
             let user_data = &*ctx as *const CallbackContext as *mut c_void;
             check(unsafe {
                 sys::sd_set_encoded_frame_callback(self.raw(), Some(on_encoded_frame), user_data)
@@ -195,11 +202,31 @@ mod native {
         let data = Bytes::copy_from_slice(unsafe { slice::from_raw_parts(data, size as usize) });
 
         // Drop the frame rather than block when the pipeline is full (low latency).
-        let _ = ctx.sink.try_send(EncodedFrame {
+        let queue_depth = ctx.sink.max_capacity().saturating_sub(ctx.sink.capacity());
+        let frame = EncodedFrame {
             data,
             pts: presentation_time,
             is_keyframe: is_keyframe != 0,
-        });
+            callback_received_at: Instant::now(),
+            ingest_queue_depth: queue_depth,
+            ingest_queue_drops: ctx.queue_drops.load(Ordering::Relaxed),
+        };
+        match ctx.sink.try_send(frame) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                let drops = ctx.queue_drops.fetch_add(1, Ordering::Relaxed) + 1;
+                if drops == 1 || drops % 60 == 0 {
+                    warn!(
+                        ingest_queue_drops = drops,
+                        ingest_queue_capacity = ctx.sink.max_capacity(),
+                        "dropping encoded frame because the ingest queue is full"
+                    );
+                }
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                warn!("discarding encoded frame because the ingest queue is closed");
+            }
+        }
     }
 }
 

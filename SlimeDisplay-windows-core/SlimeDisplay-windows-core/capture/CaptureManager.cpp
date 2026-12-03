@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstring>
+#include <cwchar>
 #include <limits>
 #include <system_error>
 #include <utility>
@@ -15,6 +16,19 @@
 namespace {
 
 using Microsoft::WRL::ComPtr;
+
+bool FrameTraceEnabled()
+{
+    static const bool enabled = [] {
+        wchar_t value[8]{};
+        const DWORD length = GetEnvironmentVariableW(
+            L"SLIMEDISPLAY_FRAME_TRACE",
+            value,
+            static_cast<DWORD>(sizeof(value) / sizeof(value[0])));
+        return length > 0 && value[0] != L'0';
+    }();
+    return enabled;
+}
 
 struct MonitorSearch {
     const std::wstring* device_name;
@@ -607,6 +621,8 @@ void CaptureManager::run(
                 pixels.size());
         }
 
+        const auto captureCompletedAt = std::chrono::steady_clock::now();
+        const auto captureCompletedWallClock = std::chrono::system_clock::now();
         if (!isNv12) {
             for (size_t alpha = 3; alpha < pixels.size(); alpha += 4) {
                 pixels[alpha] = 0xff;
@@ -618,6 +634,22 @@ void CaptureManager::run(
         const int64_t presentationTime =
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 elapsed).count() / 100;
+        if (FrameTraceEnabled()) {
+            const double monotonicMilliseconds =
+                std::chrono::duration<double, std::milli>(
+                    captureCompletedAt.time_since_epoch()).count();
+            const double wallClockMilliseconds =
+                std::chrono::duration<double, std::milli>(
+                    captureCompletedWallClock.time_since_epoch()).count();
+            wchar_t trace[256]{};
+            swprintf_s(
+                trace,
+                L"SlimeDisplayFrame stage=capture capture_timestamp_100ns=%lld capture_completed_monotonic_ms=%.3f capture_completed_unix_ms=%.3f\n",
+                presentationTime,
+                monotonicMilliseconds,
+                wallClockMilliseconds);
+            OutputDebugStringW(trace);
+        }
         try {
             callback(pixels, isNv12, presentationTime);
         } catch (...) {

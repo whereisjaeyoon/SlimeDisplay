@@ -11,6 +11,8 @@ const ui = {
   token: $("token"),
   iceServers: $("ice-servers"),
   status: $("connection-status"),
+  viewer: document.querySelector(".viewer"),
+  fullscreen: $("fullscreen"),
   video: $("video"),
   placeholder: $("video-placeholder"),
   log: $("log"),
@@ -295,5 +297,46 @@ $("disconnect").onclick = disconnect;
 $("create-display").onclick = createDisplay;
 $("start-stream").onclick = () => controlStream("start");
 $("stop-stream").onclick = () => controlStream("stop");
+
+function fullscreenElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
+
+async function toggleFullscreen() {
+  try {
+    if (fullscreenElement()) {
+      if (document.exitFullscreen) {
+        await document.exitFullscreen();
+      } else if (document.webkitExitFullscreen) {
+        document.webkitExitFullscreen();
+      }
+      return;
+    }
+
+    if (ui.viewer.requestFullscreen) {
+      await ui.viewer.requestFullscreen();
+    } else if (ui.viewer.webkitRequestFullscreen) {
+      ui.viewer.webkitRequestFullscreen();
+    } else {
+      throw new Error("이 브라우저는 전체 화면을 지원하지 않습니다.");
+    }
+  } catch (error) {
+    log(`전체 화면 전환 실패: ${error.message}`);
+  }
+}
+
+function updateFullscreenButton() {
+  const active = Boolean(fullscreenElement());
+  ui.fullscreen.textContent = active ? "전체 화면 종료" : "전체 화면";
+  ui.fullscreen.setAttribute(
+    "aria-label",
+    active ? "전체 화면 종료" : "전체 화면으로 보기",
+  );
+}
+
+ui.fullscreen.onclick = toggleFullscreen;
+ui.video.ondblclick = toggleFullscreen;
+document.addEventListener("fullscreenchange", updateFullscreenButton);
+document.addEventListener("webkitfullscreenchange", updateFullscreenButton);
 
 checkServer();

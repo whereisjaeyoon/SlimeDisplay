@@ -54,6 +54,13 @@ SDManagerBridge / SDManager
 - 테스트 클라이언트는 `VTDecompressionSession`으로 H.264 프레임을 디코딩한 뒤 **가상 디스플레이 스트림** 창에 표시합니다. **디코딩 이미지 저장**도 이 디코더가 출력한 화면을 PNG로 저장합니다.
 - 이 과정은 실제 Host 인코딩 → Client 디코딩 흐름을 로컬에서 검증합니다. WebRTC, 네트워크 전송 및 별도 프로세스 간 전송은 아직 포함하지 않습니다.
 
+프레임 타이밍을 진단하려면 테스트 앱을 실행하기 전에
+`SLIMEDISPLAY_FRAME_TRACE=1`을 설정하고 Xcode 콘솔을 확인합니다. 캡처 및 인코더
+로그는 같은 `capture_timestamp_100ns` PTS를 포함하며, 캡처 간격, VideoToolbox
+처리 중 프레임 수, 캡처 완료/인코딩 출력의 monotonic 및 Unix 시각을 기록합니다.
+macOS 네이티브 백엔드를 사용하는 경우 Rust 서버 공통 로그에서도 인코더 콜백부터
+WebRTC 트랙 전달까지의 지연과 `write_sample` 소요 시간을 확인할 수 있습니다.
+
 ## 현재 범위와 주의사항
 
 - 가상 디스플레이 생성은 `NSClassFromString`과 Objective-C 런타임을 통해 `CGVirtualDisplay` 계열 타입에 접근하는 실험적 구현입니다. macOS 버전 변경에 취약할 수 있고, App Store 배포 등에서 정책상 제약이 있을 수 있으므로 호환성 및 배포 가능성을 별도로 검증해야 합니다.

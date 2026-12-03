@@ -16,10 +16,23 @@ struct H264EncodedFrame {
     let codecConfiguration: H264CodecConfiguration
 }
 
+private struct VideoFrameTiming {
+    let encodeStartedMonotonicMs: Double
+    let encodeStartedUnixMs: Double
+    let inFlightAtSubmit: Int
+    let submissionDropsAtSubmit: UInt64
+}
+
 final class VideoEncoder {
 
     private var session: VTCompressionSession?
     private var codecConfiguration: H264CodecConfiguration?
+    private let timingLock = NSLock()
+    private var pendingTimings: [Int64: VideoFrameTiming] = [:]
+    private var submissionDrops: UInt64 = 0
+    private let frameTraceEnabled =
+        ProcessInfo.processInfo.environment["SLIMEDISPLAY_FRAME_TRACE"]
+            .map { $0 != "0" } ?? false
 
     var onEncodedFrame: ((H264EncodedFrame) -> Void)?
 
@@ -33,6 +46,10 @@ final class VideoEncoder {
             throw SDError.invalidState
         }
         codecConfiguration = nil
+        timingLock.lock()
+        pendingTimings.removeAll()
+        submissionDrops = 0
+        timingLock.unlock()
 
         let callback: VTCompressionOutputCallback = {
             refcon,
@@ -41,8 +58,12 @@ final class VideoEncoder {
             infoFlags,
             sampleBuffer in
 
-            guard status == noErr,
-                  let sampleBuffer,
+            guard status == noErr else {
+                NSLog("VideoToolbox encode callback failed: %d", status)
+                return
+            }
+
+            guard let sampleBuffer,
                   CMSampleBufferDataIsReady(sampleBuffer),
                   let refcon else {
                 return
@@ -110,6 +131,26 @@ final class VideoEncoder {
         }
 
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let presentationTime100ns = CMTimeConvertScale(
+            pts,
+            timescale: 10_000_000,
+            method: .default
+        ).value
+        let encodeStartedMonotonicMs =
+            ProcessInfo.processInfo.systemUptime * 1000
+        let encodeStartedUnixMs =
+            Date().timeIntervalSince1970 * 1000
+
+        timingLock.lock()
+        let inFlightAtSubmit = pendingTimings.count
+        let timing = VideoFrameTiming(
+            encodeStartedMonotonicMs: encodeStartedMonotonicMs,
+            encodeStartedUnixMs: encodeStartedUnixMs,
+            inFlightAtSubmit: inFlightAtSubmit,
+            submissionDropsAtSubmit: submissionDrops
+        )
+        pendingTimings[presentationTime100ns] = timing
+        timingLock.unlock()
 
         let duration = CMSampleBufferGetDuration(sampleBuffer)
 
@@ -124,6 +165,17 @@ final class VideoEncoder {
         )
 
         guard result == noErr else {
+            timingLock.lock()
+            pendingTimings.removeValue(forKey: presentationTime100ns)
+            submissionDrops += 1
+            let totalDrops = submissionDrops
+            timingLock.unlock()
+            NSLog(
+                "SlimeDisplayFrame stage=encoder_submit_error capture_timestamp_100ns=%lld status=%d encoder_submission_drops=%llu",
+                presentationTime100ns,
+                result,
+                totalDrops
+            )
             throw SDError.encodingFailed
         }
     }
@@ -131,6 +183,43 @@ final class VideoEncoder {
     private func handleEncodedFrame(
         _ sampleBuffer: CMSampleBuffer
     ) {
+        let presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let presentationTime100ns = CMTimeConvertScale(
+            presentationTime,
+            timescale: 10_000_000,
+            method: .default
+        ).value
+        let encodeEndedMonotonicMs =
+            ProcessInfo.processInfo.systemUptime * 1000
+        let encodeEndedUnixMs =
+            Date().timeIntervalSince1970 * 1000
+
+        timingLock.lock()
+        let timing = pendingTimings.removeValue(forKey: presentationTime100ns)
+        let inFlightAtComplete = pendingTimings.count
+        timingLock.unlock()
+
+        if frameTraceEnabled {
+            if let timing {
+                NSLog(
+                    "SlimeDisplayFrame stage=encoder capture_timestamp_100ns=%lld encode_start_monotonic_ms=%.3f encode_end_monotonic_ms=%.3f encode_start_unix_ms=%.3f encode_end_unix_ms=%.3f encode_ms=%.3f encoder_inflight_at_submit=%d encoder_inflight_at_complete=%d encoder_submission_drops=%llu",
+                    presentationTime100ns,
+                    timing.encodeStartedMonotonicMs,
+                    encodeEndedMonotonicMs,
+                    timing.encodeStartedUnixMs,
+                    encodeEndedUnixMs,
+                    encodeEndedMonotonicMs - timing.encodeStartedMonotonicMs,
+                    timing.inFlightAtSubmit,
+                    inFlightAtComplete,
+                    timing.submissionDropsAtSubmit
+                )
+            } else {
+                NSLog(
+                    "SlimeDisplayFrame stage=encoder capture_timestamp_100ns=%lld timing=missing",
+                    presentationTime100ns
+                )
+            }
+        }
 
         guard let blockBuffer =
             CMSampleBufferGetDataBuffer(sampleBuffer) else {
@@ -179,7 +268,7 @@ final class VideoEncoder {
         onEncodedFrame?(
             H264EncodedFrame(
                 data: data,
-                presentationTime: CMSampleBufferGetPresentationTimeStamp(sampleBuffer),
+                presentationTime: presentationTime,
                 isKeyframe: isKeyframe,
                 codecConfiguration: codecConfiguration
             )
@@ -239,5 +328,8 @@ final class VideoEncoder {
         VTCompressionSessionInvalidate(session)
         self.session = nil
         codecConfiguration = nil
+        timingLock.lock()
+        pendingTimings.removeAll()
+        timingLock.unlock()
     }
 }

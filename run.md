@@ -41,6 +41,30 @@ cargo run --features native
 
 `0.0.0.0:8080`은 같은 네트워크의 다른 기기에서도 서버에 접근할 수 있도록 바인딩합니다. `local-dev-token`은 테스트용 토큰입니다.
 
+### 렉 진단 로그 수집
+
+프레임 단계별 시간을 수집할 때는 진단용으로 다음 명령을 사용합니다. 일반 실행 시에는 `RUST_LOG`와 `SLIMEDISPLAY_FRAME_TRACE`를 생략합니다.
+
+```bash
+cd /Users/Patron/Desktop/SlimeDisplay/SlimeDisplay-server
+
+RUST_LOG=debug \
+SLIMEDISPLAY_FRAME_TRACE=1 \
+SLIMEDISPLAY_HTTP_ADDR=0.0.0.0:8080 \
+SLIMEDISPLAY_TOKEN=local-dev-token \
+SLIMEDISPLAY_LIB_DIR=../SlimeDisplay-mac-core/build/ServerFramework \
+SLIMEDISPLAY_FRAMEWORK_NAME=SlimeDisplay_mac_core \
+cargo run --features native
+```
+
+`SLIMEDISPLAY_FRAME_TRACE=1`은 macOS 네이티브 프레임 계측을 켭니다. Rust 로그는 `RUST_LOG=debug`로 활성화합니다. 서버 터미널(필요하면 macOS Console 앱)에서 다음 로그를 확인합니다.
+
+- `stage=capture`: `capture_timestamp_100ns`, 캡처 완료 시각, 프레임 간격
+- `stage=encoder`: 같은 PTS의 VideoToolbox 인코딩 시작·완료 시각, 인코딩 시간, 제출 시 in-flight 프레임 수 및 제출 드롭 수
+- `WebRTC frame forwarding metrics`: 인코더 콜백 후 WebRTC 트랙 전달 지연, 프레임 도착 간격, `track_write_ms`, Rust ingest 큐 깊이 및 드롭 수
+
+각 로그의 `capture_timestamp_100ns`는 캡처 세션 기준 PTS이며, 단계별 로그를 서로 연결하는 키입니다. `_unix_ms` 시각은 캡처·인코더·Rust 로그 사이의 시간 차이를 비교하는 데 사용할 수 있습니다. `track_write_ms`는 서버 내부에서 WebRTC 트랙으로 넘기는 시간이지, 실제 네트워크 전송 시간은 아닙니다.
+
 ## 3. 브라우저 테스트 페이지 실행
 
 터미널 2에서 실행합니다.
@@ -84,6 +108,12 @@ http://<Rust 서버 IP>:8080
 ```
 
 두 기기가 같은 네트워크에 있어야 하며, 방화벽에서 TCP 포트 `3000`과 `8080` 접근을 허용해야 합니다.
+
+### 브라우저 수신 통계 확인
+
+Chrome에서는 `chrome://webrtc-internals`, Edge에서는 `edge://webrtc-internals`를 열어 수신 비디오의 jitter, jitter buffer delay, packet loss, decoded FPS 및 dropped frames를 확인합니다. 서버 로그의 PTS·단계별 시각과 함께 비교하면 서버 내부 지연과 네트워크/브라우저 수신 지연을 구분하는 데 도움이 됩니다.
+
+진단 로그는 프레임마다 출력되어 로그량과 실행 부하가 늘 수 있으므로, 문제 재현 시간 동안만 활성화합니다.
 
 ## 종료
 

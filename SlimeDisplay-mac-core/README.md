@@ -54,6 +54,13 @@ SDManagerBridge / SDManager
 - The test client decodes H.264 frames with `VTDecompressionSession` and displays them in the **Virtual Display Stream** window. **Save Decoded Image** also saves the image output by this decoder as a PNG.
 - This locally verifies the Host-encode → Client-decode path. WebRTC, network transmission, and inter-process transport are not included yet.
 
+For frame timing diagnostics, set `SLIMEDISPLAY_FRAME_TRACE=1` before launching
+the test app and inspect its Xcode console. Capture and encoder lines include the
+same `capture_timestamp_100ns` PTS, capture intervals, encoder in-flight depth,
+and monotonic/Unix timestamps for capture completion and VideoToolbox output.
+The Rust server's shared tracing reports callback-to-WebRTC handoff and
+`write_sample` duration when the native macOS backend is used.
+
 ## Current Scope and Notes
 
 - Virtual display creation is experimental and accesses `CGVirtualDisplay`-family types through `NSClassFromString` and the Objective-C runtime. It may be fragile across macOS versions and may have distribution-policy limitations, so compatibility and distribution feasibility need separate verification.

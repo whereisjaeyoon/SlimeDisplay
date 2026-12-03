@@ -13,7 +13,9 @@
 
 #include <algorithm>
 #include <cstring>
+#include <cwchar>
 #include <limits>
+#include <map>
 #include <system_error>
 #include <utility>
 
@@ -22,6 +24,28 @@ using Microsoft::WRL::ComPtr;
 namespace {
 
 constexpr size_t kMaximumQueuedFrames = 3;
+struct EncodeTiming {
+    std::chrono::steady_clock::time_point enqueued_at;
+    std::chrono::steady_clock::time_point dequeued_at;
+    std::chrono::steady_clock::time_point encode_started_at;
+    std::chrono::system_clock::time_point encode_started_wall_clock;
+    size_t queue_depth;
+    uint64_t queue_drop_count;
+};
+
+bool FrameTraceEnabled()
+{
+    static const bool enabled = [] {
+        wchar_t value[8]{};
+        const DWORD length = GetEnvironmentVariableW(
+            L"SLIMEDISPLAY_FRAME_TRACE",
+            value,
+            static_cast<DWORD>(sizeof(value) / sizeof(value[0])));
+        return length > 0 && value[0] != L'0';
+    }();
+    return enabled;
+}
+
 constexpr GUID kLowLatencyCodecProperty{
     0x9d3ecd55, 0x89e8, 0x490a,
     {0x97, 0x0a, 0x0c, 0x95, 0x48, 0xd5, 0xa5, 0x6e}};
@@ -378,6 +402,7 @@ HRESULT DrainOutput(
     uint32_t width,
     uint32_t height,
     uint32_t fps,
+    std::map<int64_t, EncodeTiming>& encodeTimings,
     SD_EncodedFrameCallback callback,
     void* userData)
 {
@@ -475,6 +500,51 @@ HRESULT DrainOutput(
             outputSample->GetSampleTime(&sampleTime);
             UINT32 cleanPoint = FALSE;
             outputSample->GetUINT32(MFSampleExtension_CleanPoint, &cleanPoint);
+            const auto timing = encodeTimings.find(sampleTime);
+            if (timing != encodeTimings.end()) {
+                const auto encodeEndedAt = std::chrono::steady_clock::now();
+                const auto encodeEndedWallClock =
+                    std::chrono::system_clock::now();
+                if (FrameTraceEnabled()) {
+                    const auto monotonicMilliseconds = [](auto time) {
+                        return std::chrono::duration<double, std::milli>(
+                            time.time_since_epoch()).count();
+                    };
+                    const double queueWaitMilliseconds =
+                        std::chrono::duration<double, std::milli>(
+                            timing->second.dequeued_at -
+                            timing->second.enqueued_at).count();
+                    const double prepareMilliseconds =
+                        std::chrono::duration<double, std::milli>(
+                            timing->second.encode_started_at -
+                            timing->second.dequeued_at).count();
+                    const double encodeMilliseconds =
+                        std::chrono::duration<double, std::milli>(
+                            encodeEndedAt - timing->second.encode_started_at).count();
+                    const double encodeStartedUnixMilliseconds =
+                        std::chrono::duration<double, std::milli>(
+                            timing->second.encode_started_wall_clock.time_since_epoch()).count();
+                    const double encodeEndedUnixMilliseconds =
+                        std::chrono::duration<double, std::milli>(
+                            encodeEndedWallClock.time_since_epoch()).count();
+                    wchar_t trace[448]{};
+                    swprintf_s(
+                        trace,
+                        L"SlimeDisplayFrame stage=encoder capture_timestamp_100ns=%lld encode_start_monotonic_ms=%.3f encode_end_monotonic_ms=%.3f encode_start_unix_ms=%.3f encode_end_unix_ms=%.3f encoder_queue_wait_ms=%.3f input_prepare_ms=%.3f encode_ms=%.3f encoder_queue_depth_at_enqueue=%llu encoder_queue_drops=%llu\n",
+                        sampleTime,
+                        monotonicMilliseconds(timing->second.encode_started_at),
+                        monotonicMilliseconds(encodeEndedAt),
+                        encodeStartedUnixMilliseconds,
+                        encodeEndedUnixMilliseconds,
+                        queueWaitMilliseconds,
+                        prepareMilliseconds,
+                        encodeMilliseconds,
+                        static_cast<unsigned long long>(timing->second.queue_depth),
+                        static_cast<unsigned long long>(timing->second.queue_drop_count));
+                    OutputDebugStringW(trace);
+                }
+                encodeTimings.erase(timing);
+            }
             try {
                 callback(
                     bytes,
@@ -539,6 +609,7 @@ SD_Result EncoderManager::start(
         startup_complete_ = false;
         startup_result_ = SD_ERROR_INITIALIZATION;
         frames_.clear();
+        dropped_frames_ = 0;
     }
     last_result_ = SD_SUCCESS;
     running_ = true;
@@ -592,7 +663,11 @@ SD_Result EncoderManager::enqueue_frame(
         }
         if (frames_.size() == kMaximumQueuedFrames) {
             frames_.pop_front();
+            ++dropped_frames_;
         }
+        queuedFrame.enqueued_at = std::chrono::steady_clock::now();
+        queuedFrame.queue_depth = frames_.size() + 1;
+        queuedFrame.queue_drop_count = dropped_frames_;
         frames_.push_back(std::move(queuedFrame));
     }
     condition_.notify_one();
@@ -679,6 +754,7 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
     }
     signal_start(SD_SUCCESS);
 
+    std::map<int64_t, EncodeTiming> encodeTimings;
     if (isAsync) {
         ComPtr<IMFMediaEventGenerator> eventGenerator;
         hr = transform.As(&eventGenerator);
@@ -722,6 +798,7 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
                         width,
                         height,
                         fps,
+                        encodeTimings,
                         callback,
                         userData);
                     if (FAILED(hr)) {
@@ -749,6 +826,7 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
                 if (needInput && !frames_.empty()) {
                     frame = std::move(frames_.front());
                     frames_.pop_front();
+                    frame.dequeued_at = std::chrono::steady_clock::now();
                     haveFrame = true;
                     needInput = false;
                 }
@@ -763,8 +841,20 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
                     frame.presentation_time,
                     fps,
                     inputSample);
+                const auto encodeStartedAt = std::chrono::steady_clock::now();
+                const auto encodeStartedWallClock =
+                    std::chrono::system_clock::now();
                 if (SUCCEEDED(hr)) {
                     hr = transform->ProcessInput(0, inputSample.Get(), 0);
+                    if (SUCCEEDED(hr)) {
+                        encodeTimings[frame.presentation_time] = {
+                            frame.enqueued_at,
+                            frame.dequeued_at,
+                            encodeStartedAt,
+                            encodeStartedWallClock,
+                            frame.queue_depth,
+                            frame.queue_drop_count};
+                    }
                 }
                 if (hr == MF_E_NOTACCEPTING) {
                     hr = S_OK;
@@ -809,6 +899,7 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
                 }
                 frame = std::move(frames_.front());
                 frames_.pop_front();
+                frame.dequeued_at = std::chrono::steady_clock::now();
             }
 
             ComPtr<IMFSample> inputSample;
@@ -821,7 +912,19 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
                 fps,
                 inputSample);
             if (SUCCEEDED(hr)) {
+                const auto encodeStartedAt = std::chrono::steady_clock::now();
+                const auto encodeStartedWallClock =
+                    std::chrono::system_clock::now();
                 hr = transform->ProcessInput(0, inputSample.Get(), 0);
+                if (SUCCEEDED(hr)) {
+                    encodeTimings[frame.presentation_time] = {
+                        frame.enqueued_at,
+                        frame.dequeued_at,
+                        encodeStartedAt,
+                        encodeStartedWallClock,
+                        frame.queue_depth,
+                        frame.queue_drop_count};
+                }
             }
             if (hr == MF_E_NOTACCEPTING) {
                 SD_EncodedFrameCallback callback;
@@ -836,10 +939,23 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
                     width,
                     height,
                     fps,
+                    encodeTimings,
                     callback,
                     userData);
                 if (SUCCEEDED(hr)) {
+                    const auto encodeStartedAt = std::chrono::steady_clock::now();
+                    const auto encodeStartedWallClock =
+                        std::chrono::system_clock::now();
                     hr = transform->ProcessInput(0, inputSample.Get(), 0);
+                    if (SUCCEEDED(hr)) {
+                        encodeTimings[frame.presentation_time] = {
+                            frame.enqueued_at,
+                            frame.dequeued_at,
+                            encodeStartedAt,
+                            encodeStartedWallClock,
+                            frame.queue_depth,
+                            frame.queue_drop_count};
+                    }
                 }
             }
             if (SUCCEEDED(hr)) {
@@ -855,6 +971,7 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
                     width,
                     height,
                     fps,
+                    encodeTimings,
                     callback,
                     userData);
             }
@@ -882,6 +999,7 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
             width,
             height,
             fps,
+            encodeTimings,
             callback,
             userData);
         if (FAILED(drainResult)) {

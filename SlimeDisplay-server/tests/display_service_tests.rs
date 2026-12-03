@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use bytes::Bytes;
 use slime_display_server::{
     display::{adapter::MockAdapter, DisplayConfig, DisplayError, DisplayService, DisplayState},
@@ -71,6 +73,9 @@ fn frames_reach_the_registered_sink() {
         data: Bytes::from_static(b"\x00\x00\x00\x01"),
         pts: 42,
         is_keyframe: true,
+        callback_received_at: Instant::now(),
+        ingest_queue_depth: 0,
+        ingest_queue_drops: 0,
     };
     assert!(mock.emit(frame.clone()));
     assert_eq!(rx.try_recv().unwrap(), frame);
