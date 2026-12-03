@@ -111,7 +111,11 @@ http://<Rust 서버 IP>:8080
 
 ### 브라우저 수신 통계 확인
 
-Chrome에서는 `chrome://webrtc-internals`, Edge에서는 `edge://webrtc-internals`를 열어 수신 비디오의 jitter, jitter buffer delay, packet loss, decoded FPS 및 dropped frames를 확인합니다. 서버 로그의 PTS·단계별 시각과 함께 비교하면 서버 내부 지연과 네트워크/브라우저 수신 지연을 구분하는 데 도움이 됩니다.
+web-test 페이지의 **브라우저 지터 버퍼 목표**는 지원 브라우저에서 수신 버퍼 지연 목표를 설정합니다. `0 ms`는 가장 낮은 지연을 요청하며, 네트워크 지터가 큰 환경에서는 프레임 손실이나 끊김이 늘 수 있습니다. 지원되지 않는 브라우저는 기본 버퍼 동작을 유지합니다. 이 설정은 브라우저에 대한 힌트이며, 지연된 프레임을 항상 즉시 버리도록 강제하지는 않습니다.
+
+미리보기 하단의 통계에서 최근 1초 평균 jitter buffer delay와 수신 bitrate, jitter buffer target/minimum delay, jitter, packet loss, decoded/dropped frames 및 freezes를 확인합니다. jitter buffer delay가 커지면서 영상이 계속 늦게 보이면 수신 버퍼 누적 가능성이 있습니다. dropped frames가 늘고 버퍼 지연은 낮다면 브라우저가 늦은 프레임을 버리고 있을 가능성이 있습니다. Chrome에서는 `chrome://webrtc-internals`, Edge에서는 `edge://webrtc-internals`의 inbound-rtp 통계와 대조합니다. 서버의 `encoded_frame_bytes`, 인코딩 시간, 큐 깊이/드롭 및 PTS와 함께 보면 화면 변화량에 따른 인코더 부하와 전송량 증가를 구분하는 데 도움이 됩니다.
+
+재현 시 같은 해상도와 FPS에서 정적인 화면과 지속적으로 바뀌는 화면을 각각 측정합니다. 서버 인코더 시간이나 큐 드롭이 먼저 증가하면 캡처/인코딩 경로를, 브라우저 수신 bitrate와 jitter buffer delay가 함께 커지면 네트워크 전송량/수신 버퍼를 우선 확인합니다. bitrate 하나만으로 병목을 단정하지 말고, packet loss와 dropped frames도 같이 비교합니다.
 
 진단 로그는 프레임마다 출력되어 로그량과 실행 부하가 늘 수 있으므로, 문제 재현 시간 동안만 활성화합니다.
 

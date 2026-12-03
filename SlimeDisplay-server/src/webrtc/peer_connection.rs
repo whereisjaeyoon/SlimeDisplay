@@ -378,6 +378,7 @@ async fn forward_frames(mut frames: FrameSubscriber, track: Arc<TrackLocalStatic
         let callback_interval =
             previous_callback.map(|at| frame.callback_received_at.saturating_duration_since(at));
         previous_callback = Some(frame.callback_received_at);
+        let encoded_frame_bytes = frame.data.len();
         let duration = previous_pts
             .and_then(|previous| duration_from_pts(frame.pts, previous))
             .unwrap_or(DEFAULT_FRAME_DURATION)
@@ -408,6 +409,7 @@ async fn forward_frames(mut frames: FrameSubscriber, track: Arc<TrackLocalStatic
             callback_interval_ms = callback_interval
                 .map(|interval| interval.as_secs_f64() * 1000.0),
             track_write_ms = write_duration.as_secs_f64() * 1000.0,
+            encoded_frame_bytes,
             ingest_queue_depth = frame.ingest_queue_depth,
             ingest_queue_drops = frame.ingest_queue_drops,
             is_keyframe = frame.is_keyframe,

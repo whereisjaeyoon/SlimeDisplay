@@ -31,6 +31,15 @@
           ICE 서버 (선택)
           <input id="ice-servers" type="text" placeholder="stun:stun.l.google.com:19302">
         </label>
+        <label>
+          브라우저 지터 버퍼 목표
+          <select id="jitter-buffer-target">
+            <option value="0" selected>0 ms · 최저 지연</option>
+            <option value="50">50 ms · 저지연</option>
+            <option value="100">100 ms</option>
+          </select>
+        </label>
+        <p class="notice">지원 브라우저에 목표 지연을 요청합니다. 낮을수록 지연은 줄지만 네트워크 지터로 프레임이 더 자주 손실될 수 있습니다.</p>
         <div class="actions">
           <button id="check-server" class="secondary">서버 확인</button>
           <button id="connect" class="primary">WebRTC 연결</button>
@@ -70,6 +79,7 @@
         <div id="video-placeholder">
           <span>서버에 연결하면 영상을 표시합니다.</span>
         </div>
+        <div id="receiver-stats" aria-live="polite">브라우저 수신 통계를 기다리는 중…</div>
       </section>
     </section>
 

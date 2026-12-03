@@ -5,6 +5,8 @@ let peer = null;
 let sessionId = null;
 let pendingCandidates = [];
 let videoFrameTimeout = null;
+let receiverStatsInterval = null;
+let videoReceiver = null;
 
 const ui = {
   serverUrl: $("server-url"),
@@ -14,6 +16,8 @@ const ui = {
   viewer: document.querySelector(".viewer"),
   fullscreen: $("fullscreen"),
   video: $("video"),
+  jitterBufferTarget: $("jitter-buffer-target"),
+  receiverStats: $("receiver-stats"),
   placeholder: $("video-placeholder"),
   log: $("log"),
 };
@@ -154,6 +158,10 @@ function closeSession(sendClose = true) {
   pendingCandidates = [];
   clearTimeout(videoFrameTimeout);
   videoFrameTimeout = null;
+  clearInterval(receiverStatsInterval);
+  receiverStatsInterval = null;
+  videoReceiver = null;
+  ui.receiverStats.textContent = "브라우저 수신 통계를 기다리는 중…";
   ui.video.srcObject = null;
   ui.placeholder.hidden = false;
   ui.placeholder.firstElementChild.textContent = "서버에 연결하면 영상을 표시합니다.";
@@ -233,10 +241,141 @@ async function connect() {
   };
 }
 
+function configureJitterBuffer(receiver) {
+  const targetMs = Number(ui.jitterBufferTarget.value);
+  if (!("jitterBufferTarget" in receiver)) {
+    log("이 브라우저는 jitterBufferTarget을 지원하지 않아 기본 버퍼 설정을 사용합니다.");
+    return;
+  }
+
+  try {
+    receiver.jitterBufferTarget = targetMs;
+    log(`브라우저 지터 버퍼 목표를 ${targetMs} ms로 설정했습니다.`);
+  } catch (error) {
+    log(`지터 버퍼 목표 설정 실패: ${error.message}`);
+  }
+}
+
+function averageDelayMs(totalDelaySeconds, emittedCount) {
+  if (!Number.isFinite(totalDelaySeconds) || !emittedCount) return "—";
+  return `${(totalDelaySeconds / emittedCount * 1000).toFixed(0)} ms`;
+}
+
+function intervalAverageDelayMs(totalDelaySeconds, emittedCount, previousDelay, previousCount) {
+  if (
+    !Number.isFinite(totalDelaySeconds) ||
+    !Number.isFinite(emittedCount) ||
+    !Number.isFinite(previousDelay) ||
+    !Number.isFinite(previousCount)
+  ) {
+    return "—";
+  }
+  const intervalFrames = emittedCount - previousCount;
+  if (intervalFrames <= 0) return "—";
+  return `${((totalDelaySeconds - previousDelay) / intervalFrames * 1000).toFixed(0)} ms`;
+}
+
+function intervalMbps(bytesReceived, timestamp, previousBytes, previousTimestamp) {
+  if (
+    !Number.isFinite(bytesReceived) ||
+    !Number.isFinite(timestamp) ||
+    !Number.isFinite(previousBytes) ||
+    !Number.isFinite(previousTimestamp)
+  ) {
+    return "—";
+  }
+  const elapsedMs = timestamp - previousTimestamp;
+  const receivedBytes = bytesReceived - previousBytes;
+  if (elapsedMs <= 0 || receivedBytes < 0) return "—";
+  return `${(receivedBytes * 8 / (elapsedMs * 1000)).toFixed(2)} Mbps`;
+}
+
+function startReceiverStats() {
+  clearInterval(receiverStatsInterval);
+  const activePeer = peer;
+  let previousStats = null;
+
+  const update = async () => {
+    if (!activePeer || peer !== activePeer || activePeer.connectionState === "closed") return;
+    try {
+      const report = await activePeer.getStats();
+      if (peer !== activePeer) return;
+
+      let inboundVideo = null;
+      report.forEach((stat) => {
+        if (
+          stat.type === "inbound-rtp" &&
+          (stat.kind === "video" || stat.mediaType === "video")
+        ) {
+          inboundVideo = stat;
+        }
+      });
+
+      if (!inboundVideo) {
+        ui.receiverStats.textContent = "브라우저 수신 통계를 기다리는 중…";
+        return;
+      }
+
+      const emitted = inboundVideo.jitterBufferEmittedCount;
+      const currentStats = {
+        emitted,
+        jitterBufferDelay: inboundVideo.jitterBufferDelay,
+        jitterBufferTargetDelay: inboundVideo.jitterBufferTargetDelay,
+        jitterBufferMinimumDelay: inboundVideo.jitterBufferMinimumDelay,
+        framesDecoded: inboundVideo.framesDecoded,
+        framesDropped: inboundVideo.framesDropped,
+        bytesReceived: inboundVideo.bytesReceived,
+        timestamp: inboundVideo.timestamp,
+      };
+      const fps = Number.isFinite(inboundVideo.framesPerSecond)
+        ? inboundVideo.framesPerSecond.toFixed(1)
+        : "—";
+      const jitter = Number.isFinite(inboundVideo.jitter)
+        ? `${(inboundVideo.jitter * 1000).toFixed(0)} ms`
+        : "—";
+      ui.receiverStats.textContent = [
+        `수신 ${fps} FPS`,
+        `지터 버퍼 1초 평균 ${intervalAverageDelayMs(
+          currentStats.jitterBufferDelay,
+          emitted,
+          previousStats?.jitterBufferDelay,
+          previousStats?.emitted,
+        )}`,
+        `목표 평균 ${averageDelayMs(currentStats.jitterBufferTargetDelay, emitted)}`,
+        `최소 평균 ${averageDelayMs(currentStats.jitterBufferMinimumDelay, emitted)}`,
+        `네트워크 지터 ${jitter}`,
+        `수신 ${intervalMbps(
+          currentStats.bytesReceived,
+          currentStats.timestamp,
+          previousStats?.bytesReceived,
+          previousStats?.timestamp,
+        )}`,
+        `손실 ${inboundVideo.packetsLost ?? "—"}`,
+        `디코드 ${inboundVideo.framesDecoded ?? "—"}`,
+        `드롭 ${inboundVideo.framesDropped ?? "—"}`,
+        `멈춤 ${inboundVideo.freezeCount ?? "—"}`,
+      ].join(" · ");
+      previousStats = currentStats;
+    } catch (error) {
+      if (peer !== activePeer) return;
+      ui.receiverStats.textContent = `수신 통계 조회 실패: ${error.message}`;
+      log(`WebRTC 수신 통계 조회 실패: ${error.message}`);
+      clearInterval(receiverStatsInterval);
+      receiverStatsInterval = null;
+    }
+  };
+
+  void update();
+  receiverStatsInterval = setInterval(update, 1000);
+}
+
 async function createOffer() {
   peer = new RTCPeerConnection(rtcConfiguration());
 
   peer.ontrack = (event) => {
+    videoReceiver = event.receiver;
+    configureJitterBuffer(videoReceiver);
+    startReceiverStats();
     ui.video.srcObject = event.streams[0] || new MediaStream(event.track ? [event.track] : []);
     ui.placeholder.hidden = false;
     ui.placeholder.firstElementChild.textContent = "영상 프레임을 기다리는 중…";
@@ -297,6 +436,9 @@ $("disconnect").onclick = disconnect;
 $("create-display").onclick = createDisplay;
 $("start-stream").onclick = () => controlStream("start");
 $("stop-stream").onclick = () => controlStream("stop");
+ui.jitterBufferTarget.onchange = () => {
+  if (videoReceiver) configureJitterBuffer(videoReceiver);
+};
 
 function fullscreenElement() {
   return document.fullscreenElement || document.webkitFullscreenElement || null;
