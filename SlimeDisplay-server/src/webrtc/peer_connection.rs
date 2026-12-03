@@ -2,17 +2,44 @@ use std::{
     collections::HashMap,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Weak,
     },
+    time::{Duration, Instant},
 };
 
+use ::webrtc::{
+    api::{
+        interceptor_registry::register_default_interceptors,
+        media_engine::{MediaEngine, MIME_TYPE_H264},
+        APIBuilder,
+    },
+    ice_transport::{ice_candidate::RTCIceCandidateInit, ice_server::RTCIceServer},
+    interceptor::registry::Registry,
+    media::Sample,
+    peer_connection::{
+        configuration::RTCConfiguration, peer_connection_state::RTCPeerConnectionState,
+        sdp::session_description::RTCSessionDescription, RTCPeerConnection,
+    },
+    rtp_transceiver::rtp_codec::{RTCRtpCodecCapability, RTCRtpCodecParameters, RTPCodecType},
+    track::track_local::{track_local_static_sample::TrackLocalStaticSample, TrackLocal},
+};
 use serde::Serialize;
 use thiserror::Error;
-use tokio::{sync::RwLock, task::JoinHandle};
-use tracing::{debug, info};
+use tokio::{
+    sync::{Notify, RwLock},
+    task::JoinHandle,
+    time::timeout,
+};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::streaming::StreamManager;
+use crate::streaming::{FrameSubscriber, StreamManager};
+
+const H264_PAYLOAD_TYPE: u8 = 102;
+/// Constrained Baseline, which every browser offers.
+// TODO: the level (3.1) is too low for 1080p60 on some clients (issue.md #1).
+const H264_FMTP: &str = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f";
+const ICE_GATHERING_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Error)]
 pub enum PeerError {
@@ -20,8 +47,10 @@ pub enum PeerError {
     UnknownSession(String),
     #[error("server is shutting down")]
     ShuttingDown,
-    #[error("not implemented: {0}")]
-    NotImplemented(&'static str),
+    #[error("session `{0}` has already received an offer")]
+    AlreadyNegotiated(String),
+    #[error("webrtc error: {0}")]
+    Webrtc(#[from] ::webrtc::Error),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -41,16 +70,18 @@ pub struct SessionSummary {
 
 struct PeerSession {
     state: PeerState,
-    // TODO: hold the `::webrtc` RTCPeerConnection and outgoing H.264 track here.
+    connection: Option<Arc<RTCPeerConnection>>,
     /// Task forwarding frames from a `FrameSubscriber` to the video track.
     frame_task: Option<JoinHandle<()>>,
 }
+
+type Sessions = RwLock<HashMap<String, PeerSession>>;
 
 /// Manages independent WebRTC peer connections, one per streaming session.
 pub struct PeerConnectionManager {
     streams: Arc<StreamManager>,
     ice_servers: Vec<String>,
-    sessions: RwLock<HashMap<String, PeerSession>>,
+    sessions: Arc<Sessions>,
     shutting_down: AtomicBool,
 }
 
@@ -59,7 +90,7 @@ impl PeerConnectionManager {
         Self {
             streams,
             ice_servers,
-            sessions: RwLock::new(HashMap::new()),
+            sessions: Arc::default(),
             shutting_down: AtomicBool::new(false),
         }
     }
@@ -74,6 +105,7 @@ impl PeerConnectionManager {
             session_id.clone(),
             PeerSession {
                 state: PeerState::New,
+                connection: None,
                 frame_task: None,
             },
         );
@@ -82,23 +114,121 @@ impl PeerConnectionManager {
     }
 
     /// Applies the client's SDP offer and returns the server's SDP answer.
+    ///
+    /// The answer already contains the server's ICE candidates (no trickle from
+    /// the server), so signaling stays request/reply.
     pub async fn handle_offer(&self, session_id: &str, sdp: &str) -> Result<String, PeerError> {
-        let mut sessions = self.sessions.write().await;
-        let session = sessions
-            .get_mut(session_id)
-            .ok_or_else(|| PeerError::UnknownSession(session_id.to_owned()))?;
-        session.state = PeerState::Negotiating;
+        {
+            let mut sessions = self.sessions.write().await;
+            let session = sessions
+                .get_mut(session_id)
+                .ok_or_else(|| PeerError::UnknownSession(session_id.to_owned()))?;
+            if session.state != PeerState::New {
+                return Err(PeerError::AlreadyNegotiated(session_id.to_owned()));
+            }
+            session.state = PeerState::Negotiating;
+        }
 
-        // TODO(webrtc):
-        // 1. Build an RTCPeerConnection via `::webrtc::api::APIBuilder` with H.264
-        //    registered and `self.ice_servers` in the RTCConfiguration.
-        // 2. Add a TrackLocalStaticSample (video/H264) to the connection.
-        // 3. Set the remote description from `sdp`, create and set the answer.
-        // 4. Spawn a task that drains `self.streams.subscribe()` into the track
-        //    and store it in `session.frame_task`.
-        // 5. Track connection state changes and update `session.state`.
-        let _ = (&self.streams, &self.ice_servers, sdp);
-        Err(PeerError::NotImplemented("WebRTC answer generation"))
+        // The lock is released here: negotiation must not block other sessions.
+        let connection = self.new_connection().await?;
+        let (answer, frame_task) = match self.negotiate(session_id, &connection, sdp).await {
+            Ok(result) => result,
+            Err(e) => {
+                let _ = connection.close().await;
+                return Err(e);
+            }
+        };
+
+        let mut sessions = self.sessions.write().await;
+        let Some(session) = sessions.get_mut(session_id) else {
+            // Closed while we were negotiating.
+            drop(sessions);
+            frame_task.abort();
+            let _ = connection.close().await;
+            return Err(PeerError::UnknownSession(session_id.to_owned()));
+        };
+        session.connection = Some(connection);
+        session.frame_task = Some(frame_task);
+        Ok(answer)
+    }
+
+    async fn new_connection(&self) -> Result<Arc<RTCPeerConnection>, PeerError> {
+        let mut media = MediaEngine::default();
+        media.register_codec(
+            RTCRtpCodecParameters {
+                capability: h264_capability(),
+                payload_type: H264_PAYLOAD_TYPE,
+                ..Default::default()
+            },
+            RTPCodecType::Video,
+        )?;
+        let interceptors = register_default_interceptors(Registry::new(), &mut media)?;
+        let api = APIBuilder::new()
+            .with_media_engine(media)
+            .with_interceptor_registry(interceptors)
+            .build();
+
+        let mut config = RTCConfiguration::default();
+        if !self.ice_servers.is_empty() {
+            config.ice_servers = vec![RTCIceServer {
+                urls: self.ice_servers.clone(),
+                ..Default::default()
+            }];
+        }
+        Ok(Arc::new(api.new_peer_connection(config).await?))
+    }
+
+    async fn negotiate(
+        &self,
+        session_id: &str,
+        connection: &Arc<RTCPeerConnection>,
+        sdp: &str,
+    ) -> Result<(String, JoinHandle<()>), PeerError> {
+        let track = Arc::new(TrackLocalStaticSample::new(
+            h264_capability(),
+            "video".to_owned(),
+            "slimedisplay".to_owned(),
+        ));
+        let sender = connection
+            .add_track(track.clone() as Arc<dyn TrackLocal + Send + Sync>)
+            .await?;
+        // RTCP must be read for the interceptors (NACK, reports) to work.
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 1500];
+            while sender.read(&mut buffer).await.is_ok() {}
+        });
+
+        let connected = Arc::new(Notify::new());
+        watch_state(
+            connection,
+            Arc::downgrade(&self.sessions),
+            session_id.to_owned(),
+            connected.clone(),
+        );
+
+        connection
+            .set_remote_description(RTCSessionDescription::offer(sdp.to_owned())?)
+            .await?;
+        let answer = connection.create_answer(None).await?;
+        let mut gathered = connection.gathering_complete_promise().await;
+        connection.set_local_description(answer).await?;
+        if timeout(ICE_GATHERING_TIMEOUT, gathered.recv()).await.is_err() {
+            warn!(%session_id, "ICE gathering timed out; answering with partial candidates");
+        }
+        let answer = connection
+            .local_description()
+            .await
+            .ok_or_else(|| ::webrtc::Error::new("no local description".to_owned()))?;
+
+        let streams = self.streams.clone();
+        let frame_task = tokio::spawn(async move {
+            // Samples written before the connection is up are discarded, which
+            // would lose the first keyframe, so subscribe only once connected.
+            connected.notified().await;
+            forward_frames(streams.subscribe(), track).await;
+        });
+
+        Ok((answer.sdp, frame_task))
     }
 
     pub async fn add_ice_candidate(
@@ -108,11 +238,31 @@ impl PeerConnectionManager {
         sdp_mid: Option<&str>,
         sdp_mline_index: Option<u16>,
     ) -> Result<(), PeerError> {
-        if !self.sessions.read().await.contains_key(session_id) {
-            return Err(PeerError::UnknownSession(session_id.to_owned()));
+        let connection = self
+            .sessions
+            .read()
+            .await
+            .get(session_id)
+            .ok_or_else(|| PeerError::UnknownSession(session_id.to_owned()))?
+            .connection
+            .clone();
+
+        // An empty candidate marks the end of the client's candidates.
+        if candidate.is_empty() {
+            return Ok(());
         }
-        // TODO(webrtc): forward to RTCPeerConnection::add_ice_candidate.
-        debug!(%session_id, candidate, ?sdp_mid, ?sdp_mline_index, "ICE candidate received");
+        let Some(connection) = connection else {
+            debug!(%session_id, "ignoring ICE candidate received before the offer");
+            return Ok(());
+        };
+        connection
+            .add_ice_candidate(RTCIceCandidateInit {
+                candidate: candidate.to_owned(),
+                sdp_mid: sdp_mid.map(str::to_owned),
+                sdp_mline_index,
+                username_fragment: None,
+            })
+            .await?;
         Ok(())
     }
 
@@ -127,7 +277,11 @@ impl PeerConnectionManager {
         if let Some(task) = session.frame_task {
             task.abort();
         }
-        // TODO(webrtc): close the RTCPeerConnection.
+        if let Some(connection) = session.connection {
+            if let Err(e) = connection.close().await {
+                warn!(%session_id, error = %e, "failed to close peer connection");
+            }
+        }
         info!(%session_id, "session closed");
         Ok(())
     }
@@ -154,5 +308,77 @@ impl PeerConnectionManager {
                 state: session.state,
             })
             .collect()
+    }
+}
+
+fn h264_capability() -> RTCRtpCodecCapability {
+    RTCRtpCodecCapability {
+        mime_type: MIME_TYPE_H264.to_owned(),
+        clock_rate: 90_000,
+        channels: 0,
+        sdp_fmtp_line: H264_FMTP.to_owned(),
+        rtcp_feedback: Vec::new(),
+    }
+}
+
+/// Mirrors the connection state into the session and stops sending when it dies.
+fn watch_state(
+    connection: &RTCPeerConnection,
+    sessions: Weak<Sessions>,
+    session_id: String,
+    connected: Arc<Notify>,
+) {
+    connection.on_peer_connection_state_change(Box::new(move |state| {
+        let sessions = sessions.clone();
+        let session_id = session_id.clone();
+        let connected = connected.clone();
+        Box::pin(async move {
+            info!(%session_id, %state, "peer connection state changed");
+            let new_state = match state {
+                RTCPeerConnectionState::Connected => {
+                    // Stores a permit if the frame task is not waiting yet.
+                    connected.notify_one();
+                    PeerState::Connected
+                }
+                RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => {
+                    PeerState::Closed
+                }
+                _ => return,
+            };
+            let Some(sessions) = sessions.upgrade() else {
+                return;
+            };
+            if let Some(session) = sessions.write().await.get_mut(&session_id) {
+                session.state = new_state;
+                if new_state == PeerState::Closed {
+                    if let Some(task) = session.frame_task.take() {
+                        task.abort();
+                    }
+                }
+            }
+        })
+    }));
+}
+
+/// Writes Annex-B H.264 access units to the track until the stream ends.
+async fn forward_frames(mut frames: FrameSubscriber, track: Arc<TrackLocalStaticSample>) {
+    // Durations come from arrival times, because the unit of the native `pts`
+    // is not defined by the C ABI.
+    let mut previous: Option<Instant> = None;
+    while let Some(frame) = frames.recv().await {
+        let now = Instant::now();
+        let duration = previous
+            .map_or(Duration::from_millis(16), |at| now - at)
+            .min(Duration::from_secs(1));
+        previous = Some(now);
+
+        let sample = Sample {
+            data: frame.data,
+            duration,
+            ..Default::default()
+        };
+        if let Err(e) = track.write_sample(&sample).await {
+            warn!(error = %e, "failed to send video sample");
+        }
     }
 }

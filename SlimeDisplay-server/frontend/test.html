@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SlimeDisplay test client</title>
+<p>
+  <input id="host" value="localhost:8080">
+  <input id="token" placeholder="token">
+  <button id="connect">Connect</button>
+  <span id="status"></span>
+</p>
+<video id="video" autoplay playsinline muted style="width: 100%"></video>
+<script>
+  const $ = (id) => document.getElementById(id);
+
+  $("connect").onclick = () => {
+    $("connect").disabled = true;
+    const url = `ws://${$("host").value}/ws/signaling?token=${encodeURIComponent($("token").value)}`;
+    const ws = new WebSocket(url);
+    const pc = new RTCPeerConnection();
+    const send = (message) => ws.send(JSON.stringify(message));
+    let sessionId;
+    const pending = []; // candidates gathered before the offer is sent
+    let offerSent = false;
+
+    pc.addTransceiver("video", { direction: "recvonly" });
+    pc.ontrack = (e) => {
+      $("video").srcObject = e.streams[0] ?? new MediaStream([e.track]);
+    };
+    pc.onconnectionstatechange = () => { $("status").textContent = pc.connectionState; };
+    pc.onicecandidate = (e) => {
+      if (!e.candidate) return;
+      const message = {
+        candidate: e.candidate.candidate,
+        sdp_mid: e.candidate.sdpMid,
+        sdp_mline_index: e.candidate.sdpMLineIndex,
+      };
+      if (offerSent) send({ type: "ice-candidate", session_id: sessionId, ...message });
+      else pending.push(message);
+    };
+
+    ws.onopen = () => send({ type: "session-create" });
+    ws.onerror = () => { $("status").textContent = "WebSocket error (check host and token)"; };
+    ws.onmessage = async (event) => {
+      const message = JSON.parse(event.data);
+      if (message.type === "session-create") {
+        sessionId = message.session_id;
+        await pc.setLocalDescription(await pc.createOffer());
+        send({ type: "offer", session_id: sessionId, sdp: pc.localDescription.sdp });
+        offerSent = true;
+        for (const c of pending) send({ type: "ice-candidate", session_id: sessionId, ...c });
+      } else if (message.type === "answer") {
+        await pc.setRemoteDescription({ type: "answer", sdp: message.sdp });
+      } else if (message.type === "error") {
+        $("status").textContent = message.message;
+      }
+    };
+  };
+</script>
