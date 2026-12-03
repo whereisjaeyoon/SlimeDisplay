@@ -202,6 +202,17 @@ HRESULT ConfigureTransform(
             codecApi->SetValue(&kQualityVsSpeedCodecProperty, &value);
             value.ulVal = eAVEncCommonRateControlMode_LowDelayVBR;
             codecApi->SetValue(&kRateControlModeCodecProperty, &value);
+            value.ulVal = (std::max)(fps * 2, 1u);
+            const HRESULT keyframeIntervalResult = codecApi->SetValue(
+                &CODECAPI_AVEncVideoMaxKeyframeDistance,
+                &value);
+            if (FAILED(keyframeIntervalResult)) {
+                OutputDebugStringW(
+                    L"SlimeDisplay: encoder did not accept the maximum keyframe interval.\n");
+            }
+        } else {
+            OutputDebugStringW(
+                L"SlimeDisplay: encoder does not expose ICodecAPI; keyframe interval is unchanged.\n");
         }
     }
     return hr;

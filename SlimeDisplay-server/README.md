@@ -351,7 +351,7 @@ The callback receives:
 |---|---|
 | `data` | Pointer to encoded frame data |
 | `size` | Encoded frame size in bytes |
-| `presentation_time` | Presentation timestamp |
+| `presentation_time` | Presentation timestamp in 100-nanosecond units |
 | `is_keyframe` | Keyframe indicator |
 | `user_data` | User-provided context pointer |
 

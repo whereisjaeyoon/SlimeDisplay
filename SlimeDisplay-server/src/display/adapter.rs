@@ -53,7 +53,7 @@ mod native {
         ffi::c_void,
         ptr::{self, NonNull},
         slice,
-        sync::atomic::{AtomicU64, Ordering},
+        sync::atomic::{AtomicBool, AtomicU64, Ordering},
         time::Instant,
     };
 
@@ -71,6 +71,7 @@ mod native {
     struct CallbackContext {
         sink: FrameSink,
         queue_drops: AtomicU64,
+        awaiting_keyframe: AtomicBool,
     }
 
     /// Owns the native `SD_Handle` and the callback context.
@@ -160,6 +161,7 @@ mod native {
             let ctx = Box::new(CallbackContext {
                 sink,
                 queue_drops: AtomicU64::new(0),
+                awaiting_keyframe: AtomicBool::new(false),
             });
             let user_data = &*ctx as *const CallbackContext as *mut c_void;
             check(unsafe {
@@ -198,6 +200,22 @@ mod native {
         // SAFETY: user_data is the CallbackContext owned by NativeAdapter, which stays
         // alive until the callback is unregistered.
         let ctx = unsafe { &*(user_data as *const CallbackContext) };
+        let is_keyframe = is_keyframe != 0;
+
+        if ctx.awaiting_keyframe.load(Ordering::Acquire) {
+            if !is_keyframe {
+                let drops = ctx.queue_drops.fetch_add(1, Ordering::Relaxed) + 1;
+                if drops == 1 || drops % 60 == 0 {
+                    warn!(
+                        ingest_queue_drops = drops,
+                        "dropping delta frame while waiting for a keyframe after queue overflow"
+                    );
+                }
+                return;
+            }
+            ctx.awaiting_keyframe.store(false, Ordering::Release);
+        }
+
         // SAFETY: data is borrowed for `size` bytes only for this call; copy it out.
         let data = Bytes::copy_from_slice(unsafe { slice::from_raw_parts(data, size as usize) });
 
@@ -206,7 +224,7 @@ mod native {
         let frame = EncodedFrame {
             data,
             pts: presentation_time,
-            is_keyframe: is_keyframe != 0,
+            is_keyframe,
             callback_received_at: Instant::now(),
             ingest_queue_depth: queue_depth,
             ingest_queue_drops: ctx.queue_drops.load(Ordering::Relaxed),
@@ -214,6 +232,7 @@ mod native {
         match ctx.sink.try_send(frame) {
             Ok(()) => {}
             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                ctx.awaiting_keyframe.store(true, Ordering::Release);
                 let drops = ctx.queue_drops.fetch_add(1, Ordering::Relaxed) + 1;
                 if drops == 1 || drops % 60 == 0 {
                     warn!(

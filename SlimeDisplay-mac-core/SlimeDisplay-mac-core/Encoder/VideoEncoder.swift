@@ -119,6 +119,16 @@ final class VideoEncoder {
             value: fps as CFNumber
         )
 
+        let keyframeInterval = max(fps * 2, 1) as CFNumber
+        let keyframeStatus = VTSessionSetProperty(
+            session,
+            key: kVTCompressionPropertyKey_MaxKeyFrameInterval,
+            value: keyframeInterval
+        )
+        if keyframeStatus != noErr {
+            NSLog("VideoToolbox could not set the maximum keyframe interval: %d", keyframeStatus)
+        }
+
         VTCompressionSessionPrepareToEncodeFrames(session)
     }
 

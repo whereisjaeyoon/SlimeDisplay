@@ -499,7 +499,7 @@ typedef void (*SD_EncodedFrameCallback)(
 |---|---|---|
 | `data` | `const uint8_t*` | 인코딩된 프레임 데이터 |
 | `size` | `uint32_t` | 데이터 크기 |
-| `presentation_time` | `int64_t` | 프레임 표시 시각 |
+| `presentation_time` | `int64_t` | 100나노초 단위 프레임 표시 시각 |
 | `is_keyframe` | `int32_t` | 키프레임 여부 |
 | `user_data` | `void*` | 사용자 정의 컨텍스트 |
 

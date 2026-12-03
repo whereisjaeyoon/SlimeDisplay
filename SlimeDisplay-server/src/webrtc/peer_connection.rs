@@ -20,7 +20,10 @@ use ::webrtc::{
         configuration::RTCConfiguration, peer_connection_state::RTCPeerConnectionState,
         sdp::session_description::RTCSessionDescription, RTCPeerConnection,
     },
-    rtp_transceiver::rtp_codec::{RTCRtpCodecCapability, RTCRtpCodecParameters, RTPCodecType},
+    rtp_transceiver::{
+        rtp_codec::{RTCRtpCodecCapability, RTCRtpCodecParameters, RTPCodecType},
+        RTCPFeedback,
+    },
     track::track_local::{track_local_static_sample::TrackLocalStaticSample, TrackLocal},
 };
 use serde::Serialize;
@@ -40,6 +43,8 @@ const H264_PAYLOAD_TYPE: u8 = 102;
 // TODO: the level (3.1) is too low for 1080p60 on some clients (issue.md #1).
 const H264_FMTP: &str = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e02a";
 const ICE_GATHERING_TIMEOUT: Duration = Duration::from_secs(3);
+const DEFAULT_FRAME_DURATION: Duration = Duration::from_micros(16_667);
+const MAX_FRAME_DURATION: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Error)]
 pub enum PeerError {
@@ -317,7 +322,10 @@ fn h264_capability() -> RTCRtpCodecCapability {
         clock_rate: 90_000,
         channels: 0,
         sdp_fmtp_line: H264_FMTP.to_owned(),
-        rtcp_feedback: Vec::new(),
+        rtcp_feedback: vec![RTCPFeedback {
+            typ: "nack".to_owned(),
+            parameter: String::new(),
+        }],
     }
 }
 
@@ -362,9 +370,7 @@ fn watch_state(
 
 /// Writes Annex-B H.264 access units from the native encoder to the track.
 async fn forward_frames(mut frames: FrameSubscriber, track: Arc<TrackLocalStaticSample>) {
-    // Durations come from arrival times, because the unit of the native `pts`
-    // is not defined by the C ABI.
-    let mut previous: Option<Instant> = None;
+    let mut previous_pts: Option<i64> = None;
     let mut previous_callback: Option<Instant> = None;
     while let Some(frame) = frames.recv().await {
         let now = Instant::now();
@@ -372,10 +378,11 @@ async fn forward_frames(mut frames: FrameSubscriber, track: Arc<TrackLocalStatic
         let callback_interval =
             previous_callback.map(|at| frame.callback_received_at.saturating_duration_since(at));
         previous_callback = Some(frame.callback_received_at);
-        let duration = previous
-            .map_or(Duration::from_millis(16), |at| now - at)
-            .min(Duration::from_secs(1));
-        previous = Some(now);
+        let duration = previous_pts
+            .and_then(|previous| duration_from_pts(frame.pts, previous))
+            .unwrap_or(DEFAULT_FRAME_DURATION)
+            .min(MAX_FRAME_DURATION);
+        previous_pts = Some(frame.pts);
 
         let send_started_at = SystemTime::now();
         let send_started_unix_ms =
@@ -413,5 +420,35 @@ async fn forward_frames(mut frames: FrameSubscriber, track: Arc<TrackLocalStatic
                 "failed to send video sample"
             );
         }
+    }
+}
+
+fn duration_from_pts(current: i64, previous: i64) -> Option<Duration> {
+    let ticks = current.checked_sub(previous)?;
+    if ticks <= 0 {
+        return None;
+    }
+
+    let nanoseconds = u64::try_from(ticks).ok()?.checked_mul(100)?;
+    Some(Duration::from_nanos(nanoseconds))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::duration_from_pts;
+    use std::time::Duration;
+
+    #[test]
+    fn converts_100ns_pts_deltas_to_duration() {
+        assert_eq!(
+            duration_from_pts(166_667, 0),
+            Some(Duration::from_nanos(16_666_700))
+        );
+    }
+
+    #[test]
+    fn rejects_non_increasing_pts() {
+        assert_eq!(duration_from_pts(10, 10), None);
+        assert_eq!(duration_from_pts(9, 10), None);
     }
 }

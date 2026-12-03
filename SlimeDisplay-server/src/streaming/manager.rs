@@ -26,8 +26,8 @@ impl Shared {
 
 /// Distributes encoded frames to streaming sessions.
 ///
-/// Both queues are bounded: the ingest queue drops frames when full (see the
-/// native callback), and slow subscribers skip ahead to the next keyframe.
+/// Both queues are bounded: ingest overload drops frames and waits for a keyframe
+/// to resume (see the native callback), and slow subscribers skip ahead likewise.
 pub struct StreamManager {
     shared: Arc<Shared>,
     ingest_tx: mpsc::Sender<EncodedFrame>,
