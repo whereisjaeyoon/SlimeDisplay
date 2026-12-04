@@ -76,20 +76,33 @@ final class VideoEncoder {
             encoder.handleEncodedFrame(sampleBuffer)
         }
 
-        let result = VTCompressionSessionCreate(
-            allocator: kCFAllocatorDefault,
-            width: Int32(width),
-            height: Int32(height),
-            codecType: kCMVideoCodecType_H264,
-            encoderSpecification: nil,
-            imageBufferAttributes: nil,
-            compressedDataAllocator: nil,
-            outputCallback: callback,
-            refcon: UnsafeMutableRawPointer(
-                Unmanaged.passUnretained(self).toOpaque()
-            ),
-            compressionSessionOut: &session
-        )
+        func createSession(_ specification: CFDictionary?) -> OSStatus {
+            VTCompressionSessionCreate(
+                allocator: kCFAllocatorDefault,
+                width: Int32(width),
+                height: Int32(height),
+                codecType: kCMVideoCodecType_H264,
+                encoderSpecification: specification,
+                imageBufferAttributes: nil,
+                compressedDataAllocator: nil,
+                outputCallback: callback,
+                refcon: UnsafeMutableRawPointer(
+                    Unmanaged.passUnretained(self).toOpaque()
+                ),
+                compressionSessionOut: &self.session
+            )
+        }
+
+        let lowLatencySpecification = [
+            kVTVideoEncoderSpecification_EnableLowLatencyRateControl: kCFBooleanTrue
+        ] as CFDictionary
+
+        var result = createSession(lowLatencySpecification)
+        if result != noErr {
+            NSLog("VideoToolbox low-latency rate control unavailable: %d", result)
+            self.session = nil
+            result = createSession(nil)
+        }
 
         guard result == noErr, let session else {
             throw SDError.encodingFailed
@@ -127,6 +140,38 @@ final class VideoEncoder {
         )
         if keyframeStatus != noErr {
             NSLog("VideoToolbox could not set the maximum keyframe interval: %d", keyframeStatus)
+        }
+
+        // Cap the bitrate so busy screens do not produce bursts that queue up
+        // on the network. Tune against measurements.
+        let averageBitRate = 10_000_000
+        let bitRateStatus = VTSessionSetProperty(
+            session,
+            key: kVTCompressionPropertyKey_AverageBitRate,
+            value: averageBitRate as CFNumber
+        )
+        if bitRateStatus != noErr {
+            NSLog("VideoToolbox could not set the average bitrate: %d", bitRateStatus)
+        }
+
+        // Hard limit: 1.5x the average, as [bytes, seconds].
+        let dataRateLimits = [averageBitRate * 3 / 2 / 8, 1] as CFArray
+        let dataRateStatus = VTSessionSetProperty(
+            session,
+            key: kVTCompressionPropertyKey_DataRateLimits,
+            value: dataRateLimits
+        )
+        if dataRateStatus != noErr {
+            NSLog("VideoToolbox could not set the data rate limit: %d", dataRateStatus)
+        }
+
+        let frameDelayStatus = VTSessionSetProperty(
+            session,
+            key: kVTCompressionPropertyKey_MaxFrameDelayCount,
+            value: 0 as CFNumber
+        )
+        if frameDelayStatus != noErr {
+            NSLog("VideoToolbox could not set the maximum frame delay: %d", frameDelayStatus)
         }
 
         VTCompressionSessionPrepareToEncodeFrames(session)
