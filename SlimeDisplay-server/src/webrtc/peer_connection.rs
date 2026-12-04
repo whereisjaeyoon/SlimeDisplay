@@ -44,7 +44,7 @@ const H264_PAYLOAD_TYPE: u8 = 102;
 const H264_FMTP: &str = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e02a";
 const ICE_GATHERING_TIMEOUT: Duration = Duration::from_secs(3);
 const DEFAULT_FRAME_DURATION: Duration = Duration::from_micros(16_667);
-const MAX_FRAME_DURATION: Duration = Duration::from_secs(1);
+const VIDEO_CLOCK_RATE: u32 = 90_000;
 
 #[derive(Debug, Error)]
 pub enum PeerError {
@@ -319,7 +319,7 @@ impl PeerConnectionManager {
 fn h264_capability() -> RTCRtpCodecCapability {
     RTCRtpCodecCapability {
         mime_type: MIME_TYPE_H264.to_owned(),
-        clock_rate: 90_000,
+        clock_rate: VIDEO_CLOCK_RATE,
         channels: 0,
         sdp_fmtp_line: H264_FMTP.to_owned(),
         rtcp_feedback: vec![RTCPFeedback {
@@ -379,19 +379,32 @@ async fn forward_frames(mut frames: FrameSubscriber, track: Arc<TrackLocalStatic
             previous_callback.map(|at| frame.callback_received_at.saturating_duration_since(at));
         previous_callback = Some(frame.callback_received_at);
         let encoded_frame_bytes = frame.data.len();
-        let duration = previous_pts
-            .and_then(|previous| duration_from_pts(frame.pts, previous))
-            .unwrap_or(DEFAULT_FRAME_DURATION)
-            .min(MAX_FRAME_DURATION);
+        // Not capped: after an idle screen the RTP clock must advance by the
+        // whole pause, or later frames look late to the receiver.
+        let gap = previous_pts.map(|previous| {
+            duration_from_pts(frame.pts, previous).unwrap_or(DEFAULT_FRAME_DURATION)
+        });
         previous_pts = Some(frame.pts);
 
         let send_started_at = SystemTime::now();
         let send_started_unix_ms =
             send_started_at.duration_since(SystemTime::UNIX_EPOCH);
         let write_started = Instant::now();
+        // `write_sample` stamps a packet first and advances the timestamp by
+        // `duration` afterwards. An empty sample emits no packets, so it moves
+        // the clock to this frame's time before the frame is sent.
+        if let Some(gap) = gap {
+            let advance = Sample {
+                duration: gap,
+                ..Default::default()
+            };
+            if let Err(e) = track.write_sample(&advance).await {
+                warn!(error = %e, "failed to advance the RTP timestamp");
+            }
+        }
         let sample = Sample {
             data: frame.data,
-            duration,
+            duration: Duration::ZERO,
             ..Default::default()
         };
         let result = track.write_sample(&sample).await;
@@ -425,27 +438,46 @@ async fn forward_frames(mut frames: FrameSubscriber, track: Arc<TrackLocalStatic
     }
 }
 
+/// Time between two presentation timestamps (100 ns units), or `None` if they
+/// do not increase.
+///
+/// The result is a whole number of RTP ticks, derived from the absolute
+/// timestamps so that rounding errors do not accumulate.
 fn duration_from_pts(current: i64, previous: i64) -> Option<Duration> {
-    let ticks = current.checked_sub(previous)?;
-    if ticks <= 0 {
+    if current <= previous {
         return None;
     }
-
-    let nanoseconds = u64::try_from(ticks).ok()?.checked_mul(100)?;
-    Some(Duration::from_nanos(nanoseconds))
+    let rtp_ticks =
+        |pts: i64| (i128::from(pts) * i128::from(VIDEO_CLOCK_RATE) + 5_000_000) / 10_000_000;
+    let ticks = u32::try_from(rtp_ticks(current) - rtp_ticks(previous)).ok()?;
+    // The library truncates `seconds * clock_rate`; the half tick keeps it exact.
+    Some(Duration::from_secs_f64(
+        (f64::from(ticks) + 0.5) / f64::from(VIDEO_CLOCK_RATE),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::duration_from_pts;
+    use super::{duration_from_pts, VIDEO_CLOCK_RATE};
     use std::time::Duration;
 
+    fn samples(duration: Duration) -> u32 {
+        (duration.as_secs_f64() * f64::from(VIDEO_CLOCK_RATE)) as u32
+    }
+
     #[test]
-    fn converts_100ns_pts_deltas_to_duration() {
-        assert_eq!(
-            duration_from_pts(166_667, 0),
-            Some(Duration::from_nanos(16_666_700))
-        );
+    fn converts_100ns_pts_deltas_to_rtp_ticks() {
+        assert_eq!(samples(duration_from_pts(166_667, 0).unwrap()), 1500);
+        assert_eq!(samples(duration_from_pts(50_000_000, 0).unwrap()), 450_000);
+    }
+
+    #[test]
+    fn rounding_does_not_accumulate() {
+        let pts = |frame: i64| frame * 10_000_000 / 60;
+        let total: u32 = (1..=3600)
+            .map(|frame| samples(duration_from_pts(pts(frame), pts(frame - 1)).unwrap()))
+            .sum();
+        assert_eq!(total, 60 * VIDEO_CLOCK_RATE);
     }
 
     #[test]
