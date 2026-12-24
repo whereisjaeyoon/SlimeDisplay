@@ -158,6 +158,9 @@ HRESULT ConfigureTransform(
             reinterpret_cast<ULONG_PTR>(deviceManager));
     }
 
+    constexpr UINT32 kAverageBitRate = 10000000;
+    constexpr UINT32 kMaxBitRate = kAverageBitRate * 3 / 2;
+
     ComPtr<IMFMediaType> outputType;
     if (SUCCEEDED(hr)) {
         hr = CreateVideoType(
@@ -168,10 +171,26 @@ HRESULT ConfigureTransform(
             outputType);
     }
     if (SUCCEEDED(hr)) {
-        hr = outputType->SetUINT32(MF_MT_AVG_BITRATE, 6000000);
+        hr = outputType->SetUINT32(MF_MT_AVG_BITRATE, kAverageBitRate);
     }
     if (SUCCEEDED(hr)) {
-        hr = transform->SetOutputType(0, outputType.Get(), 0);
+        // Match mac-core's Constrained Baseline profile when supported by the MFT.
+        hr = outputType->SetUINT32(
+            MF_MT_MPEG2_PROFILE,
+            eAVEncH264VProfile_ConstrainedBase);
+        if (SUCCEEDED(hr)) {
+            hr = transform->SetOutputType(0, outputType.Get(), 0);
+            if (FAILED(hr)) {
+                outputType->SetUINT32(
+                    MF_MT_MPEG2_PROFILE,
+                    eAVEncH264VProfile_Base);
+                hr = transform->SetOutputType(0, outputType.Get(), 0);
+                if (FAILED(hr)) {
+                    outputType->DeleteItem(MF_MT_MPEG2_PROFILE);
+                    hr = transform->SetOutputType(0, outputType.Get(), 0);
+                }
+            }
+        }
     }
 
     ComPtr<IMFMediaType> inputType;
@@ -202,6 +221,8 @@ HRESULT ConfigureTransform(
             codecApi->SetValue(&kQualityVsSpeedCodecProperty, &value);
             value.ulVal = eAVEncCommonRateControlMode_LowDelayVBR;
             codecApi->SetValue(&kRateControlModeCodecProperty, &value);
+            value.ulVal = kMaxBitRate;
+            codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &value);
             value.ulVal = (std::max)(fps * 2, 1u);
             const HRESULT keyframeIntervalResult = codecApi->SetValue(
                 &CODECAPI_AVEncVideoMaxKeyframeDistance,

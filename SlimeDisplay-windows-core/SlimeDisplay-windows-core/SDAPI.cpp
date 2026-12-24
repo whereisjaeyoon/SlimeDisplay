@@ -60,13 +60,20 @@ SD_Result SD_CALL sd_create_virtual_display(
     SD_Handle* handle,
     const SD_DisplayConfig* config)
 {
-    if (handle == nullptr || config == nullptr) {
+    if (handle == nullptr ||
+        config == nullptr ||
+        config->width == 0 ||
+        config->height == 0 ||
+        config->fps == 0) {
         return SD_ERROR_INVALID_ARGUMENT;
     }
 
-    return Invoke([&] {
+    const SD_Result result = Invoke([&] {
         return handle->manager.create_virtual_display(*config);
     });
+    return result == SD_SUCCESS
+        ? SD_SUCCESS
+        : SD_ERROR_INITIALIZATION;
 }
 
 SD_Result SD_CALL sd_destroy_virtual_display(SD_Handle* handle)
@@ -93,39 +100,55 @@ SD_Result SD_CALL sd_get_virtual_display_info(
 
 SD_Result SD_CALL sd_start_capture(SD_Handle* handle)
 {
-    return handle == nullptr
-        ? SD_ERROR_INVALID_ARGUMENT
-        : Invoke([&] {
-            return handle->manager.start_capture();
-        });
+    if (handle == nullptr) {
+        return SD_ERROR_INVALID_ARGUMENT;
+    }
+
+    const SD_Result result = Invoke([&] {
+        return handle->manager.start_capture();
+    });
+    return result == SD_SUCCESS
+        ? SD_SUCCESS
+        : SD_ERROR_CAPTURE;
 }
 
 SD_Result SD_CALL sd_stop_capture(SD_Handle* handle)
 {
-    return handle == nullptr
-        ? SD_ERROR_INVALID_ARGUMENT
-        : Invoke([&] {
-            return handle->manager.stop_capture();
-        });
+    if (handle == nullptr) {
+        return SD_ERROR_INVALID_ARGUMENT;
+    }
+
+    Invoke([&] {
+        return handle->manager.stop_capture();
+    });
+    return SD_SUCCESS;
 }
 
 SD_Result SD_CALL sd_start_encoder(SD_Handle* handle)
 {
-    return handle == nullptr
-        ? SD_ERROR_INVALID_ARGUMENT
-        : Invoke([&] {
-            return handle->manager.start_encoder();
-        });
+    if (handle == nullptr) {
+        return SD_ERROR_INVALID_ARGUMENT;
+    }
+
+    const SD_Result result = Invoke([&] {
+        return handle->manager.start_encoder();
+    });
+    return result == SD_SUCCESS
+        ? SD_SUCCESS
+        : SD_ERROR_ENCODING;
 }
 
 
 SD_Result SD_CALL sd_stop_encoder(SD_Handle* handle)
 {
-    return handle == nullptr
-        ? SD_ERROR_INVALID_ARGUMENT
-        : Invoke([&] {
-            return handle->manager.stop_encoder();
-        });
+    if (handle == nullptr) {
+        return SD_ERROR_INVALID_ARGUMENT;
+    }
+
+    Invoke([&] {
+        return handle->manager.stop_encoder();
+    });
+    return SD_SUCCESS;
 }
 
 uint32_t SD_CALL sd_get_version(void)

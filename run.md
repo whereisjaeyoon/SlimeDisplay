@@ -1,19 +1,28 @@
-# SlimeDisplay 실행 방법 (macOS)
+# SlimeDisplay 실행 방법 (macOS / Windows)
 
 Rust 서버와 브라우저 테스트 페이지를 각각 별도 터미널에서 실행합니다.
 
 ## 사전 준비
 
+### macOS
 - Rust toolchain 설치
 - SlimeDisplay macOS framework 빌드 완료
 - 빌드된 framework 위치: `SlimeDisplay-mac-core/build/ServerFramework/SlimeDisplay_mac_core.framework`
 
-## 1. macOS framework 빌드
+### Windows
+- Rust toolchain 및 Visual Studio C++ 빌드 도구(MSVC) 설치
+- Virtual Display Driver(VDD) 설치 및 `vdd_settings.xml`에 사용할 해상도/FPS 모드 등록
+- `SlimeDisplay-windows-core` (`Release | x64`) 빌드 완료
+- 빌드된 파일 위치: `SlimeDisplay-windows-core/x64/Release/SlimeDisplay-windows-core.dll`, `.lib`
+
+## 1. 네이티브 코어 빌드
+
+### macOS (framework 빌드)
 
 소스 변경 후 또는 처음 실행할 때 저장소 최상위에서 빌드합니다.
 
 ```bash
-cd /Users/Patron/Desktop/SlimeDisplay
+cd /SlimeDisplay
 xcodebuild \
   -project SlimeDisplay-mac-core/SlimeDisplay-mac-core.xcodeproj \
   -scheme SlimeDisplay-mac-core \
@@ -25,12 +34,29 @@ xcodebuild \
 
 화면 캡처를 시작하려면 macOS **시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 녹음**에서 서버를 실행하는 앱(예: Terminal)에 권한을 허용해야 합니다. 권한을 변경한 후에는 서버를 다시 실행합니다.
 
+### Windows (DLL / LIB 빌드 및 준비)
+
+`SlimeDisplay-windows-core\SlimeDisplay.sln`을 Visual Studio 또는 MSBuild로 `Release | x64` 빌드합니다.
+
+```powershell
+& "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" SlimeDisplay-windows-core\SlimeDisplay.sln /p:Configuration=Release /p:Platform=x64 /m
+```
+
+`SlimeDisplay-server/build.rs`는 `SlimeDisplay.lib` / `SlimeDisplay.dll` 이름을 링크하므로, 빌드 출력 폴더에 복사해 둡니다.
+
+```powershell
+Copy-Item SlimeDisplay-windows-core\x64\Release\SlimeDisplay-windows-core.lib SlimeDisplay-windows-core\x64\Release\SlimeDisplay.lib -Force
+Copy-Item SlimeDisplay-windows-core\x64\Release\SlimeDisplay-windows-core.dll SlimeDisplay-windows-core\x64\Release\SlimeDisplay.dll -Force
+```
+
 ## 2. Rust 서버 실행
+
+### macOS
 
 터미널 1에서 저장소 최상위 기준으로 실행합니다.
 
 ```bash
-cd /Users/Patron/Desktop/SlimeDisplay/SlimeDisplay-server
+cd /SlimeDisplay/SlimeDisplay-server
 
 SLIMEDISPLAY_HTTP_ADDR=0.0.0.0:8080 \
 SLIMEDISPLAY_TOKEN=local-dev-token \
@@ -41,12 +67,28 @@ cargo run --features native
 
 `0.0.0.0:8080`은 같은 네트워크의 다른 기기에서도 서버에 접근할 수 있도록 바인딩합니다. `local-dev-token`은 테스트용 토큰입니다.
 
+### Windows (PowerShell)
+
+터미널 1에서 저장소 최상위 기준으로 실행합니다. 런타임에 `SlimeDisplay.dll`을 찾을 수 있도록 `PATH`에도 빌드 폴더를 추가합니다.
+
+```powershell
+cd SlimeDisplay-server
+
+$env:SLIMEDISPLAY_HTTP_ADDR = "0.0.0.0:8080"
+$env:SLIMEDISPLAY_TOKEN = "local-dev-token"
+$env:SLIMEDISPLAY_LIB_DIR = "$PWD\..\SlimeDisplay-windows-core\x64\Release"
+$env:PATH = "$PWD\..\SlimeDisplay-windows-core\x64\Release;$env:PATH"
+cargo run --features native
+```
+
 ### 렉 진단 로그 수집
 
 프레임 단계별 시간을 수집할 때는 진단용으로 다음 명령을 사용합니다. 일반 실행 시에는 `RUST_LOG`와 `SLIMEDISPLAY_FRAME_TRACE`를 생략합니다.
 
+macOS:
+
 ```bash
-cd /Users/Patron/Desktop/SlimeDisplay/SlimeDisplay-server
+cd /SlimeDisplay/SlimeDisplay-server
 
 RUST_LOG=debug \
 SLIMEDISPLAY_FRAME_TRACE=1 \
@@ -54,6 +96,20 @@ SLIMEDISPLAY_HTTP_ADDR=0.0.0.0:8080 \
 SLIMEDISPLAY_TOKEN=local-dev-token \
 SLIMEDISPLAY_LIB_DIR=../SlimeDisplay-mac-core/build/ServerFramework \
 SLIMEDISPLAY_FRAMEWORK_NAME=SlimeDisplay_mac_core \
+cargo run --features native
+```
+
+Windows (PowerShell):
+
+```powershell
+cd SlimeDisplay-server
+
+$env:RUST_LOG = "debug"
+$env:SLIMEDISPLAY_FRAME_TRACE = "1"
+$env:SLIMEDISPLAY_HTTP_ADDR = "0.0.0.0:8080"
+$env:SLIMEDISPLAY_TOKEN = "local-dev-token"
+$env:SLIMEDISPLAY_LIB_DIR = "$PWD\..\SlimeDisplay-windows-core\x64\Release"
+$env:PATH = "$PWD\..\SlimeDisplay-windows-core\x64\Release;$env:PATH"
 cargo run --features native
 ```
 
@@ -69,9 +125,18 @@ cargo run --features native
 
 터미널 2에서 실행합니다.
 
+macOS:
+
 ```bash
-cd /Users/Patron/Desktop/SlimeDisplay/SlimeDisplay-client/web-test
+cd /SlimeDisplay/SlimeDisplay-client/web-test
 python3 -m http.server 3000 --bind 0.0.0.0
+```
+
+Windows (PowerShell):
+
+```powershell
+cd SlimeDisplay-client\web-test
+python -m http.server 3000 --bind 0.0.0.0
 ```
 
 ## 4. 브라우저에서 연결
@@ -91,8 +156,16 @@ python3 -m http.server 3000 --bind 0.0.0.0
 
 서버 컴퓨터에서 LAN IP를 확인합니다.
 
+macOS:
+
 ```bash
 ipconfig getifaddr en0
+```
+
+Windows (PowerShell):
+
+```powershell
+ipconfig
 ```
 
 브라우저 테스트 페이지는 페이지를 호스팅하는 컴퓨터의 IP로 엽니다.
@@ -192,10 +265,21 @@ SlimeDisplay WebRTC 영상 끊김을 조사하고 있습니다. 아래 서버 �
 
 실제 네이티브 디스플레이 스트리밍 없이 HTTP API와 UI만 확인할 때는 서버 명령에서 `--features native`와 네이티브 라이브러리 환경 변수를 제외합니다.
 
+macOS:
+
 ```bash
 cd /Users/Patron/Desktop/SlimeDisplay/SlimeDisplay-server
 SLIMEDISPLAY_HTTP_ADDR=0.0.0.0:8080 \
 SLIMEDISPLAY_TOKEN=local-dev-token \
+cargo run
+```
+
+Windows (PowerShell):
+
+```powershell
+cd SlimeDisplay-server
+$env:SLIMEDISPLAY_HTTP_ADDR = "0.0.0.0:8080"
+$env:SLIMEDISPLAY_TOKEN = "local-dev-token"
 cargo run
 ```
 
