@@ -3,15 +3,24 @@
 //! This crate manages the Windows VDD PnP device separately from
 //! `SlimeDisplay-windows-core` (which handles display mode switching, capture,
 //! and encoding once a VDD display is active).
+//!
+//! On Windows, [`VddManager`] delegates directly to SetupAPI, CfgMgr32, and
+//! User32 GDI via [`Win32VddBackend`] with zero subprocess overhead.
 
-use std::collections::BTreeSet;
-use std::process::Command;
+#[cfg(windows)]
+mod win32;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Default PnP friendly name for the Windows Virtual Display Driver.
+#[cfg(windows)]
+pub use win32::Win32VddBackend;
+
+/// Default PnP friendly name / device description for the Windows Virtual Display Driver.
 pub const DEFAULT_VDD_FRIENDLY_NAME: &str = "Virtual Display Driver";
+
+/// Default PnP hardware ID substring for the Windows Virtual Display Driver (`Root\MttVDD`).
+pub const DEFAULT_VDD_HARDWARE_ID: &str = "MttVDD";
 
 /// Errors returned by [`VddManager`].
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -20,12 +29,14 @@ pub enum VddError {
     NotInstalled,
     #[error("administrator privileges are required to modify the VDD device state")]
     PermissionDenied,
+    #[error("a system reboot or device restart is required for the VDD state change to take effect")]
+    RebootRequired,
+    #[error("timed out waiting for the VDD device to become ready")]
+    Timeout,
     #[error("this operation is only supported on Windows")]
     UnsupportedPlatform,
-    #[error("VDD management command failed: {0}")]
-    CommandFailed(String),
-    #[error("failed to parse VDD query output: {0}")]
-    ParseError(String),
+    #[error("Win32 API `{operation}` failed with code {code} (0x{code:08X})")]
+    OsError { operation: &'static str, code: u32 },
 }
 
 /// PnP status of the VDD display device.
@@ -37,23 +48,12 @@ pub enum VddStatus {
     Unknown(String),
 }
 
-impl VddStatus {
-    fn from_pnp_status(status: &str) -> Self {
-        match status.trim().to_ascii_lowercase().as_str() {
-            "ok" => Self::Enabled,
-            "error" | "degraded" => Self::Error(status.trim().to_owned()),
-            "unknown" => Self::Unknown(status.trim().to_owned()),
-            other if other.is_empty() => Self::Unknown(String::new()),
-            other => Self::Unknown(other.to_owned()),
-        }
-    }
-}
-
 /// Snapshot of the installed VDD PnP device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VddDeviceInfo {
     pub friendly_name: String,
     pub instance_id: String,
+    pub hardware_ids: Vec<String>,
     pub status: VddStatus,
     pub is_enabled: bool,
     pub problem_code: Option<u32>,
@@ -67,58 +67,148 @@ pub struct VddDisplayMode {
     pub refresh_rate: u32,
 }
 
-#[derive(Debug, Deserialize)]
-struct RawPnpDevice {
-    #[serde(rename = "FriendlyName")]
-    friendly_name: Option<String>,
-    #[serde(rename = "InstanceId")]
-    instance_id: Option<String>,
-    #[serde(rename = "Status")]
-    status: Option<String>,
-    #[serde(rename = "Problem")]
-    problem: Option<String>,
+/// Criteria used to identify the target VDD device and its GDI display adapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VddFilter {
+    pub hardware_id_pattern: Option<String>,
+    pub friendly_name: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct RawDisplayMode {
-    #[serde(rename = "Width")]
-    width: u32,
-    #[serde(rename = "Height")]
-    height: u32,
-    #[serde(rename = "RefreshRate")]
-    refresh_rate: u32,
+impl Default for VddFilter {
+    fn default() -> Self {
+        Self {
+            hardware_id_pattern: Some(DEFAULT_VDD_HARDWARE_ID.to_owned()),
+            friendly_name: Some(DEFAULT_VDD_FRIENDLY_NAME.to_owned()),
+        }
+    }
 }
+
+impl VddFilter {
+    /// Matches a PnP device using hardware IDs first, then friendly name / description.
+    pub fn matches_pnp_device(&self, hardware_ids: &[String], friendly_name: &str) -> bool {
+        let hw_match = self.hardware_id_pattern.as_deref().is_some_and(|pattern| {
+            hardware_ids
+                .iter()
+                .any(|id| contains_ascii_case_insensitive(id, pattern))
+        });
+        let name_match = self
+            .friendly_name
+            .as_deref()
+            .is_some_and(|name| friendly_name.eq_ignore_ascii_case(name));
+
+        hw_match || name_match
+    }
+
+    /// Matches a GDI `DISPLAY_DEVICEW` adapter using `DeviceString` or `DeviceID`.
+    pub fn matches_display_adapter(&self, device_string: &str, device_id: &str) -> bool {
+        let hw_match = self
+            .hardware_id_pattern
+            .as_deref()
+            .is_some_and(|pattern| contains_ascii_case_insensitive(device_id, pattern));
+        let name_match = self
+            .friendly_name
+            .as_deref()
+            .is_some_and(|name| contains_ascii_case_insensitive(device_string, name));
+
+        hw_match || name_match
+    }
+}
+
+fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    haystack
+        .to_ascii_lowercase()
+        .contains(&needle.to_ascii_lowercase())
+}
+
+/// Strategy trait abstracting OS-level VDD operations for testability and decoupling.
+pub trait VddBackend {
+    fn status(&self, filter: &VddFilter) -> Result<VddDeviceInfo, VddError>;
+    fn set_enabled(&self, filter: &VddFilter, enable: bool) -> Result<(), VddError>;
+    fn supported_modes(&self, filter: &VddFilter) -> Result<Vec<VddDisplayMode>, VddError>;
+}
+
+/// Fallback backend for non-Windows platforms.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnsupportedVddBackend;
+
+impl VddBackend for UnsupportedVddBackend {
+    fn status(&self, _filter: &VddFilter) -> Result<VddDeviceInfo, VddError> {
+        Err(VddError::UnsupportedPlatform)
+    }
+
+    fn set_enabled(&self, _filter: &VddFilter, _enable: bool) -> Result<(), VddError> {
+        Err(VddError::UnsupportedPlatform)
+    }
+
+    fn supported_modes(&self, _filter: &VddFilter) -> Result<Vec<VddDisplayMode>, VddError> {
+        Err(VddError::UnsupportedPlatform)
+    }
+}
+
+#[cfg(windows)]
+pub type DefaultVddBackend = Win32VddBackend;
+#[cfg(not(windows))]
+pub type DefaultVddBackend = UnsupportedVddBackend;
 
 /// Manager for activating, deactivating, and inspecting the Windows VDD device.
 #[derive(Debug, Clone)]
-pub struct VddManager {
-    friendly_name: String,
+pub struct VddManager<B: VddBackend = DefaultVddBackend> {
+    filter: VddFilter,
+    backend: B,
 }
 
-impl Default for VddManager {
+impl Default for VddManager<DefaultVddBackend> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl VddManager {
-    /// Creates a manager targeting [`DEFAULT_VDD_FRIENDLY_NAME`].
+impl VddManager<DefaultVddBackend> {
+    /// Creates a manager targeting the default Windows Virtual Display Driver (`MttVDD`).
     pub fn new() -> Self {
         Self {
-            friendly_name: DEFAULT_VDD_FRIENDLY_NAME.to_owned(),
+            filter: VddFilter::default(),
+            backend: DefaultVddBackend::default(),
         }
     }
 
-    /// Creates a manager targeting a custom PnP friendly name.
+    /// Creates a manager targeting a custom PnP friendly name / description.
     pub fn with_friendly_name(friendly_name: impl Into<String>) -> Self {
         Self {
-            friendly_name: friendly_name.into(),
+            filter: VddFilter {
+                hardware_id_pattern: None,
+                friendly_name: Some(friendly_name.into()),
+            },
+            backend: DefaultVddBackend::default(),
         }
     }
 
-    /// Returns the configured PnP friendly name.
-    pub fn friendly_name(&self) -> &str {
-        &self.friendly_name
+    /// Creates a manager with a custom [`VddFilter`].
+    pub fn with_filter(filter: VddFilter) -> Self {
+        Self {
+            filter,
+            backend: DefaultVddBackend::default(),
+        }
+    }
+}
+
+impl<B: VddBackend> VddManager<B> {
+    /// Creates a manager with an explicit [`VddFilter`] and [`VddBackend`] implementation.
+    pub fn with_backend(filter: VddFilter, backend: B) -> Self {
+        Self { filter, backend }
+    }
+
+    /// Returns the active [`VddFilter`].
+    pub fn filter(&self) -> &VddFilter {
+        &self.filter
+    }
+
+    /// Returns the configured friendly name, if any.
+    pub fn friendly_name(&self) -> Option<&str> {
+        self.filter.friendly_name.as_deref()
     }
 
     /// Checks whether the VDD PnP device is installed on this system.
@@ -132,30 +222,21 @@ impl VddManager {
 
     /// Queries the current PnP status of the VDD device.
     pub fn status(&self) -> Result<VddDeviceInfo, VddError> {
-        ensure_windows()?;
-        let escaped = escape_ps_single_quoted(&self.friendly_name);
-        let script = format!(
-            "$dev = Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | \
-             Where-Object {{ $_.FriendlyName -eq '{escaped}' }} | \
-             Select-Object -First 1 FriendlyName, InstanceId, Status, Problem; \
-             if ($null -eq $dev) {{ '' }} else {{ $dev | ConvertTo-Json -Compress }}"
-        );
-        let output = run_powershell(&script)?;
-        let trimmed = output.trim();
-        if trimmed.is_empty() {
-            return Err(VddError::NotInstalled);
-        }
-        parse_pnp_device_json(trimmed)
+        self.backend.status(&self.filter)
     }
 
-    /// Enables (activates) the VDD PnP device. Requires administrator privileges.
+    /// Enables (activates) the VDD PnP device and waits until it is attached.
+    ///
+    /// Requires administrator privileges on Windows.
     pub fn enable(&self) -> Result<(), VddError> {
-        self.set_enabled(true)
+        self.backend.set_enabled(&self.filter, true)
     }
 
-    /// Disables (deactivates) the VDD PnP device. Requires administrator privileges.
+    /// Disables (deactivates) the VDD PnP device.
+    ///
+    /// Requires administrator privileges on Windows.
     pub fn disable(&self) -> Result<(), VddError> {
-        self.set_enabled(false)
+        self.backend.set_enabled(&self.filter, false)
     }
 
     /// Disables and re-enables the VDD device so updated `vdd_settings.xml` modes take effect.
@@ -166,281 +247,148 @@ impl VddManager {
 
     /// Lists unique `(width, height, refresh_rate)` modes currently exposed by the active VDD.
     pub fn supported_modes(&self) -> Result<Vec<VddDisplayMode>, VddError> {
-        ensure_windows()?;
-        let info = self.status()?;
-        if !info.is_enabled {
-            return Ok(Vec::new());
-        }
-
-        let script = r#"
-Add-Type -TypeDefinition @"
-using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-
-public static class VddModeQuery {
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    public struct DISPLAY_DEVICE {
-        public int cb;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
-        public string DeviceName;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
-        public string DeviceString;
-        public int StateFlags;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
-        public string DeviceID;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
-        public string DeviceKey;
+        self.backend.supported_modes(&self.filter)
     }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    public struct DEVMODE {
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
-        public string dmDeviceName;
-        public short dmSpecVersion;
-        public short dmDriverVersion;
-        public short dmSize;
-        public short dmDriverExtra;
-        public int dmFields;
-        public int dmPositionX;
-        public int dmPositionY;
-        public int dmDisplayOrientation;
-        public int dmDisplayFixedOutput;
-        public short dmColor;
-        public short dmDuplex;
-        public short dmYResolution;
-        public short dmTTOption;
-        public short dmCollate;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
-        public string dmFormName;
-        public short dmLogPixels;
-        public int dmBitsPerPel;
-        public int dmPelsWidth;
-        public int dmPelsHeight;
-        public int dmDisplayFlags;
-        public int dmDisplayFrequency;
-    }
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern bool EnumDisplayDevices(string lpDevice, uint iDevNum, ref DISPLAY_DEVICE lpDisplayDevice, uint dwFlags);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern bool EnumDisplaySettingsEx(string lpszDeviceName, int iModeNum, ref DEVMODE lpDevMode, uint dwFlags);
-
-    public static List<object> GetModes() {
-        var modes = new List<object>();
-        for (uint i = 0; ; i++) {
-            var adapter = new DISPLAY_DEVICE();
-            adapter.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
-            if (!EnumDisplayDevices(null, i, ref adapter, 0)) break;
-
-            bool isVdd =
-                (adapter.DeviceString != null && adapter.DeviceString.IndexOf("Virtual Display Driver", StringComparison.OrdinalIgnoreCase) >= 0) ||
-                (adapter.DeviceID != null && adapter.DeviceID.IndexOf("MTTVDD", StringComparison.OrdinalIgnoreCase) >= 0);
-            if (!isVdd || (adapter.StateFlags & 0x1) == 0) continue;
-
-            for (int m = 0; ; m++) {
-                var dm = new DEVMODE();
-                dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
-                if (!EnumDisplaySettingsEx(adapter.DeviceName, m, ref dm, 0)) break;
-                modes.Add(new { Width = dm.dmPelsWidth, Height = dm.dmPelsHeight, RefreshRate = dm.dmDisplayFrequency });
-            }
-            break;
-        }
-        return modes;
-    }
-}
-"@
-[VddModeQuery]::GetModes() | ConvertTo-Json -Compress
-"#;
-
-        let output = run_powershell(script)?;
-        parse_display_modes_json(output.trim())
-    }
-
-    fn set_enabled(&self, enable: bool) -> Result<(), VddError> {
-        ensure_windows()?;
-        // Verify the device exists before attempting Enable/Disable.
-        let _ = self.status()?;
-        let escaped = escape_ps_single_quoted(&self.friendly_name);
-        let cmdlet = if enable {
-            "Enable-PnpDevice"
-        } else {
-            "Disable-PnpDevice"
-        };
-        let script = format!(
-            "$dev = Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | \
-             Where-Object {{ $_.FriendlyName -eq '{escaped}' }} | \
-             Select-Object -First 1; \
-             if ($null -eq $dev) {{ throw 'VDD_NOT_FOUND' }}; \
-             $dev | {cmdlet} -Confirm:$false -ErrorAction Stop"
-        );
-        run_powershell(&script).map(|_| ())
-    }
-}
-
-fn ensure_windows() -> Result<(), VddError> {
-    if cfg!(windows) {
-        Ok(())
-    } else {
-        Err(VddError::UnsupportedPlatform)
-    }
-}
-
-fn escape_ps_single_quoted(value: &str) -> String {
-    value.replace('\'', "''")
-}
-
-fn run_powershell(script: &str) -> Result<String, VddError> {
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-        .map_err(|err| VddError::CommandFailed(err.to_string()))?;
-
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
-    }
-
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    let lower = stderr.to_ascii_lowercase();
-    if stderr.contains("VDD_NOT_FOUND") {
-        return Err(VddError::NotInstalled);
-    }
-    if lower.contains("access is denied")
-        || lower.contains("permission")
-        || lower.contains("0x80070005")
-    {
-        return Err(VddError::PermissionDenied);
-    }
-    Err(VddError::CommandFailed(if stderr.is_empty() {
-        format!("exit status {}", output.status)
-    } else {
-        stderr
-    }))
-}
-
-fn parse_pnp_device_json(json: &str) -> Result<VddDeviceInfo, VddError> {
-    let raw: RawPnpDevice =
-        serde_json::from_str(json).map_err(|err| VddError::ParseError(err.to_string()))?;
-
-    let status_text = raw.status.as_deref().unwrap_or("Unknown");
-    let problem_code = raw
-        .problem
-        .as_deref()
-        .and_then(|p| p.trim().strip_prefix("CM_PROB_").or(Some(p.trim())))
-        .and_then(|_| None::<u32>);
-    // `Problem` is typically "CM_PROB_NONE" when enabled or "CM_PROB_DISABLED" when disabled.
-    let is_disabled_problem = raw
-        .problem
-        .as_deref()
-        .map(|p| p.eq_ignore_ascii_case("CM_PROB_DISABLED"))
-        .unwrap_or(false);
-
-    let status = if is_disabled_problem {
-        VddStatus::Disabled
-    } else {
-        VddStatus::from_pnp_status(status_text)
-    };
-    let is_enabled = matches!(status, VddStatus::Enabled);
-
-    Ok(VddDeviceInfo {
-        friendly_name: raw.friendly_name.unwrap_or_default(),
-        instance_id: raw.instance_id.unwrap_or_default(),
-        status,
-        is_enabled,
-        problem_code,
-    })
-}
-
-fn parse_display_modes_json(json: &str) -> Result<Vec<VddDisplayMode>, VddError> {
-    if json.is_empty() || json == "null" {
-        return Ok(Vec::new());
-    }
-
-    let raw_modes: Vec<RawDisplayMode> = if json.starts_with('[') {
-        serde_json::from_str(json).map_err(|err| VddError::ParseError(err.to_string()))?
-    } else {
-        let single: RawDisplayMode =
-            serde_json::from_str(json).map_err(|err| VddError::ParseError(err.to_string()))?;
-        vec![single]
-    };
-
-    let unique: BTreeSet<VddDisplayMode> = raw_modes
-        .into_iter()
-        .filter(|m| m.width > 0 && m.height > 0 && m.refresh_rate > 0)
-        .map(|m| VddDisplayMode {
-            width: m.width,
-            height: m.height,
-            refresh_rate: m.refresh_rate,
-        })
-        .collect();
-
-    Ok(unique.into_iter().collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
 
-    #[test]
-    fn parses_enabled_pnp_device() {
-        let json = r#"{"FriendlyName":"Virtual Display Driver","InstanceId":"ROOT\\DISPLAY\\0000","Status":"OK","Problem":"CM_PROB_NONE"}"#;
-        let info = parse_pnp_device_json(json).expect("should parse enabled device");
-        assert_eq!(info.friendly_name, "Virtual Display Driver");
-        assert_eq!(info.instance_id, "ROOT\\DISPLAY\\0000");
-        assert_eq!(info.status, VddStatus::Enabled);
-        assert!(info.is_enabled);
+    struct MockVddBackend {
+        device: RefCell<Option<VddDeviceInfo>>,
+        modes: Vec<VddDisplayMode>,
+        next_error: RefCell<Option<VddError>>,
+    }
+
+    impl MockVddBackend {
+        fn enabled() -> Self {
+            Self {
+                device: RefCell::new(Some(VddDeviceInfo {
+                    friendly_name: "Virtual Display Driver".to_owned(),
+                    instance_id: r"ROOT\DISPLAY\0000".to_owned(),
+                    hardware_ids: vec![r"Root\MttVDD".to_owned()],
+                    status: VddStatus::Enabled,
+                    is_enabled: true,
+                    problem_code: None,
+                })),
+                modes: vec![
+                    VddDisplayMode {
+                        width: 1920,
+                        height: 1080,
+                        refresh_rate: 60,
+                    },
+                    VddDisplayMode {
+                        width: 2560,
+                        height: 1440,
+                        refresh_rate: 120,
+                    },
+                ],
+                next_error: RefCell::new(None),
+            }
+        }
+
+        fn missing() -> Self {
+            Self {
+                device: RefCell::new(None),
+                modes: Vec::new(),
+                next_error: RefCell::new(None),
+            }
+        }
+    }
+
+    impl VddBackend for MockVddBackend {
+        fn status(&self, _filter: &VddFilter) -> Result<VddDeviceInfo, VddError> {
+            if let Some(err) = self.next_error.borrow_mut().take() {
+                return Err(err);
+            }
+            self.device
+                .borrow()
+                .clone()
+                .ok_or(VddError::NotInstalled)
+        }
+
+        fn set_enabled(&self, _filter: &VddFilter, enable: bool) -> Result<(), VddError> {
+            if let Some(err) = self.next_error.borrow_mut().take() {
+                return Err(err);
+            }
+            let mut guard = self.device.borrow_mut();
+            let dev = guard.as_mut().ok_or(VddError::NotInstalled)?;
+            dev.is_enabled = enable;
+            dev.status = if enable {
+                VddStatus::Enabled
+            } else {
+                VddStatus::Disabled
+            };
+            dev.problem_code = if enable { None } else { Some(22) };
+            Ok(())
+        }
+
+        fn supported_modes(&self, _filter: &VddFilter) -> Result<Vec<VddDisplayMode>, VddError> {
+            let info = self.status(&VddFilter::default())?;
+            if info.is_enabled {
+                Ok(self.modes.clone())
+            } else {
+                Ok(Vec::new())
+            }
+        }
     }
 
     #[test]
-    fn parses_disabled_pnp_device() {
-        let json = r#"{"FriendlyName":"Virtual Display Driver","InstanceId":"ROOT\\DISPLAY\\0000","Status":"Error","Problem":"CM_PROB_DISABLED"}"#;
-        let info = parse_pnp_device_json(json).expect("should parse disabled device");
-        assert_eq!(info.status, VddStatus::Disabled);
-        assert!(!info.is_enabled);
+    fn filter_matches_hardware_id_and_friendly_name_case_insensitively() {
+        let filter = VddFilter::default();
+        assert!(filter.matches_pnp_device(&[r"Root\MttVDD".to_owned()], ""));
+        assert!(filter.matches_pnp_device(&[], "virtual display driver"));
+        assert!(!filter.matches_pnp_device(&[r"PCI\VEN_10DE".to_owned()], "NVIDIA RTX 3070"));
+
+        assert!(filter.matches_display_adapter("Virtual Display Driver", r"ROOT\MTTVDD\0000"));
+        assert!(!filter.matches_display_adapter("NVIDIA GeForce", r"PCI\VEN_10DE"));
     }
 
     #[test]
-    fn parses_and_deduplicates_display_modes() {
-        let json = r#"[
-            {"Width":1920,"Height":1080,"RefreshRate":60},
-            {"Width":1920,"Height":1080,"RefreshRate":60},
-            {"Width":2560,"Height":1440,"RefreshRate":120}
-        ]"#;
-        let modes = parse_display_modes_json(json).expect("should parse modes");
-        assert_eq!(
-            modes,
-            vec![
-                VddDisplayMode {
-                    width: 1920,
-                    height: 1080,
-                    refresh_rate: 60,
-                },
-                VddDisplayMode {
-                    width: 2560,
-                    height: 1440,
-                    refresh_rate: 120,
-                },
-            ]
-        );
+    fn is_installed_handles_missing_and_error_distinctly() {
+        let missing_mgr = VddManager::with_backend(VddFilter::default(), MockVddBackend::missing());
+        assert_eq!(missing_mgr.is_installed(), Ok(false));
+
+        let err_backend = MockVddBackend::enabled();
+        *err_backend.next_error.borrow_mut() = Some(VddError::PermissionDenied);
+        let err_mgr = VddManager::with_backend(VddFilter::default(), err_backend);
+        assert_eq!(err_mgr.is_installed(), Err(VddError::PermissionDenied));
     }
 
     #[test]
-    fn parses_single_display_mode_object() {
-        let json = r#"{"Width":800,"Height":600,"RefreshRate":30}"#;
-        let modes = parse_display_modes_json(json).expect("should parse single mode");
-        assert_eq!(
-            modes,
-            vec![VddDisplayMode {
-                width: 800,
-                height: 600,
-                refresh_rate: 30,
-            }]
-        );
+    fn enable_disable_restart_transitions_state() {
+        let mgr = VddManager::with_backend(VddFilter::default(), MockVddBackend::enabled());
+        assert!(mgr.status().unwrap().is_enabled);
+        assert_eq!(mgr.supported_modes().unwrap().len(), 2);
+
+        mgr.disable().unwrap();
+        let disabled = mgr.status().unwrap();
+        assert!(!disabled.is_enabled);
+        assert_eq!(disabled.status, VddStatus::Disabled);
+        assert_eq!(disabled.problem_code, Some(22));
+        assert!(mgr.supported_modes().unwrap().is_empty());
+
+        mgr.restart().unwrap();
+        assert!(mgr.status().unwrap().is_enabled);
+        assert_eq!(mgr.supported_modes().unwrap().len(), 2);
     }
 
+    #[cfg(windows)]
     #[test]
-    fn escapes_single_quotes_for_powershell() {
-        assert_eq!(escape_ps_single_quoted("O'Reilly"), "O''Reilly");
+    fn native_status_and_modes_query_succeeds_without_powershell() {
+        let mgr = VddManager::new();
+        match mgr.status() {
+            Ok(info) => {
+                assert!(!info.instance_id.is_empty());
+                let modes = mgr.supported_modes().expect("supported_modes should succeed");
+                if info.is_enabled {
+                    assert!(!modes.is_empty());
+                }
+            }
+            Err(VddError::NotInstalled) => {}
+            Err(other) => panic!("unexpected Win32 error: {other}"),
+        }
     }
 }

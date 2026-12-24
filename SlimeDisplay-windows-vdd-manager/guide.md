@@ -1,87 +1,73 @@
 # SlimeDisplay Windows VDD Manager Guide
 
-이 문서는 `SlimeDisplay-windows-vdd-manager` 크레이트가 Windows Virtual Display Driver(VDD) PnP 디바이스를 어떻게 조회하고 제어하는지, 내부 코드 작동 방식과 검증 범위를 설명합니다.
-
-이 모듈은 `SlimeDisplay-windows-core`의 `DisplayManager`와 역할을 분리하여, **VDD 디바이스 자체의 전원/활성 상태 및 지원 모드 목록**만 전담합니다.
+이 문서는 `SlimeDisplay-windows-vdd-manager` 크레이트가 PowerShell 서브프로세스 없이 Win32 네이티브 API(`SetupAPI`, `CfgMgr32`, `User32` GDI)로 Windows Virtual Display Driver(VDD)를 어떻게 조회하고 제어하는지 설명합니다.
 
 ---
 
-## 1. 한눈에 보는 처리 흐름
+## 1. 아키텍처 및 설계 패턴
 
 ```text
 호출자 (SlimeDisplay-server 등)
       |
       v
-  VddManager (src/lib.rs)
+  VddManager<B: VddBackend>  (src/lib.rs)
       |
-      +---> status() / is_installed()
-      |       └─ PowerShell: Get-PnpDevice -Class Display
-      |          -> JSON 파싱 -> VddDeviceInfo (Enabled / Disabled / Error)
+      +--- [Windows] -----> Win32VddBackend (src/win32.rs)
+      |                       ├─ DeviceInfoSet (HDEVINFO RAII 가드)
+      |                       ├─ SetupDiGetClassDevsW(DIGCF_PRESENT)
+      |                       ├─ CM_Get_DevNode_Status (상태/문제 코드)
+      |                       ├─ SetupDiCallClassInstaller(DIF_PROPERTYCHANGE)
+      |                       └─ EnumDisplayDevicesW / EnumDisplaySettingsExW
       |
-      +---> enable() / disable() / restart()
-      |       └─ status() 선확인 -> Enable-PnpDevice / Disable-PnpDevice
-      |          (관리자 권한 필요, 실패 시 VddError::PermissionDenied)
+      +--- [Non-Windows] -> UnsupportedVddBackend
       |
-      +---> supported_modes()
-              └─ status() 활성 확인 -> PowerShell (C# P/Invoke user32.dll)
-                 -> EnumDisplayDevices + EnumDisplaySettingsEx
-                 -> BTreeSet<VddDisplayMode> 중복 제거 및 정렬
+      +--- [Unit Test] ---> MockVddBackend
 ```
 
-### `SlimeDisplay-windows-core`와의 경계
-- **`SlimeDisplay-windows-vdd-manager`**: VDD PnP 디바이스를 켜고(`enable`) 끄며(`disable`), `vdd_settings.xml` 반영을 위해 재시작(`restart`)하거나 현재 노출된 해상도 목록(`supported_modes`)을 확인합니다.
-- **`SlimeDisplay-windows-core` (`DisplayManager`)**: 이미 활성화된 VDD 어댑터에 대해 `sd_create_virtual_display(width, height, fps)` 시점에 `ChangeDisplaySettingsExW`로 해상도/주사율을 전환하고, 종료 시 복원합니다.
+- **Strategy 패턴 (`VddBackend` trait)**: OS 호출을 `VddBackend` 트레이트로 추상화하고 `VddManager<B = DefaultVddBackend>` 제네릭으로 정적 디스패치합니다. 운영 시에는 오버헤드가 없고, 테스트 시에는 관리자 권한이나 실제 장치 변경 없이 `MockVddBackend`를 주입해 상태 전이 및 에러 분기를 검증할 수 있습니다.
+- **RAII 자원 관리 (`DeviceInfoSet`)**: `HDEVINFO` 핸들을 `DeviceInfoSet` 구조체로 감싸 `Drop` 시 `SetupDiDestroyDeviceInfoList`가 항상 호출되도록 보장합니다.
+- **로케일 독립적 에러 매핑**: 문자열 파싱 대신 Win32 `GetLastError()`와 `CONFIGRET` 코드를 직접 검사하여 한국어/영어 Windows 환경에 관계없이 일관된 `VddError`를 반환합니다.
 
 ---
 
-## 2. 핵심 타입 및 에러 모델 (`src/lib.rs`)
+## 2. 핵심 타입 및 매칭 기준 (`src/lib.rs`)
 
-- **`VddManager`**: 대상 PnP 디바이스의 `FriendlyName`(기본값: `"Virtual Display Driver"`)을 보관합니다. `VddManager::with_friendly_name(...)`로 다른 이름을 지정할 수도 있습니다.
+- **`VddFilter`**: 기본값으로 하드웨어 ID(`"MttVDD"`)와 이름(`"Virtual Display Driver"`)을 대소문자 구분 없이 매칭합니다. 실제 VDD 장치에 `DEVPKEY_Device_FriendlyName`이 비어 있고 `DEVPKEY_Device_DeviceDesc`만 채워지는 경우에도 하드웨어 ID(`Root\MttVDD`)로 정확히 식별합니다.
 - **`VddStatus`**:
-  - `Enabled`: PnP `Status`가 `"OK"`이고 비활성 문제 코드가 아닌 상태
-  - `Disabled`: `Problem` 필드가 `"CM_PROB_DISABLED"`인 상태
-  - `Error(String)`: PnP `Status`가 `"Error"` 또는 `"Degraded"`인 상태
-  - `Unknown(String)`: 그 외 상태 문자열
-- **`VddDeviceInfo`**: `friendly_name`, `instance_id`, `status`, `is_enabled`, `problem_code`를 담습니다.
-- **`VddDisplayMode`**: `(width, height, refresh_rate)` 구조체로, `Ord`/`PartialOrd`를 구현해 정렬 및 중복 제거(`BTreeSet`)가 가능합니다.
-- **`VddError`**:
-  - `NotInstalled`: 일치하는 VDD PnP 디바이스가 없음
-  - `PermissionDenied`: 관리자 권한 부족으로 `Enable-PnpDevice` / `Disable-PnpDevice` 거부
-  - `UnsupportedPlatform`: Windows가 아닌 OS에서 런타임 호출
-  - `CommandFailed(String)` / `ParseError(String)`: PowerShell 실행 또는 JSON 파싱 실패
+  - `Enabled`: `DN_STARTED` 플래그가 켜져 있고 문제가 없는 상태
+  - `Disabled`: `CM_PROB_DISABLED`(`22`)이거나 미시작 상태
+  - `Error(String)`: 그 외 `DN_HAS_PROBLEM` 문제 코드(`CM_PROB_<n>`)가 있는 상태
+- **`VddError`**: `NotInstalled`, `PermissionDenied`(`ERROR_ACCESS_DENIED`), `RebootRequired`(`DI_NEEDREBOOT | DI_NEEDRESTART`), `Timeout`, `UnsupportedPlatform`, `OsError { operation, code }`.
 
 ---
 
-## 3. 메서드별 내부 작동 방식
+## 3. Win32 백엔드 동작 방식 (`src/win32.rs`)
 
 ### 3.1 `status()` 및 `is_installed()`
-1. `ensure_windows()`로 실행 환경이 Windows인지 확인합니다(`cfg!(windows)`가 `false`이면 `VddError::UnsupportedPlatform` 반환).
-2. `escape_ps_single_quoted()`로 `friendly_name`의 작은따옴표(`'`)를 `''`로 이스케이프합니다.
-3. `run_powershell()`로 `powershell -NoProfile -NonInteractive -Command ...`를 실행해 `Get-PnpDevice -Class Display` 중 `FriendlyName`이 일치하는 첫 번째 항목을 `ConvertTo-Json -Compress`로 출력합니다.
-4. 출력이 비어 있으면 `VddError::NotInstalled`를 반환하고, JSON이 있으면 `parse_pnp_device_json()`에서 `RawPnpDevice`로 역직렬화한 뒤 `VddDeviceInfo`로 변환합니다.
-5. `is_installed()`는 `status()`를 호출해 `Ok(_)`면 `true`, `Err(VddError::NotInstalled)`면 `false`를 반환합니다.
+1. `DeviceInfoSet::display_present()`가 `SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY, ..., DIGCF_PRESENT)`로 현재 시스템에 존재하는 디스플레이 장치만 열거합니다(고스트 장치 제외).
+2. 각 장치의 `SPDRP_HARDWAREID`(`REG_MULTI_SZ`)와 `SPDRP_FRIENDLYNAME` / `SPDRP_DEVICEDESC`를 읽어 `VddFilter::matches_pnp_device()`로 VDD를 찾습니다.
+3. `SetupDiGetDeviceInstanceIdW`로 인스턴스 ID를 읽고, `CM_Get_DevNode_Status`로 커널 DevNode 상태 플래그(`DN_STARTED`, `DN_HAS_PROBLEM`)와 문제 번호를 조회합니다.
+4. 일치하는 장치가 없으면 `VddError::NotInstalled`를 반환합니다. `is_installed()`는 `NotInstalled`만 `false`로 변환하고 권한/OS 오류는 그대로 전파합니다.
 
 ### 3.2 `enable()`, `disable()`, `restart()`
-1. 내부 공통 메서드 `set_enabled(bool)`은 먼저 `self.status()?`를 호출해 VDD 디바이스가 실제로 설치되어 있는지 확인합니다.
-2. 설치되어 있으면 `Enable-PnpDevice` 또는 `Disable-PnpDevice`(`-Confirm:$false -ErrorAction Stop`)를 실행합니다.
-3. `run_powershell()`은 stderr에 `"VDD_NOT_FOUND"`가 포함되면 `VddError::NotInstalled`, `"access is denied"` / `"permission"` / `"0x80070005"`가 포함되면 `VddError::PermissionDenied`로 매핑합니다.
-4. `restart()`는 `disable()` 후 `enable()`을 순차 호출하여 `vdd_settings.xml` 수정 사항이 드라이버에 다시 로드되도록 합니다.
+1. `set_enabled()`는 `SP_PROPCHANGE_PARAMS`에 `DIF_PROPERTYCHANGE`와 `DICS_ENABLE` 또는 `DICS_DISABLE`(`DICS_FLAG_GLOBAL`)를 설정한 뒤 `SetupDiSetClassInstallParamsW` → `SetupDiCallClassInstaller`를 호출합니다.
+2. `SetupDiGetDeviceInstallParamsW`에서 `DI_NEEDREBOOT` 또는 `DI_NEEDRESTART`가 설정되어 있으면 `VddError::RebootRequired`를 반환합니다.
+3. `enable`인 경우 `wait_until_ready()`가 최대 3초 동안 50ms 간격으로 폴링하며, DevNode가 `Enabled`이고 GDI(`EnumDisplayDevicesW`)에 `DISPLAY_DEVICE_ATTACHED_TO_DESKTOP`으로 붙을 때까지 대기합니다. 이 덕분에 `enable()` 직후 `SlimeDisplay-windows-core`의 `sd_create_virtual_display`를 바로 호출해도 안전합니다.
+4. `restart()`는 `disable()` 후 `enable()`을 순차 실행해 `vdd_settings.xml` 변경 사항을 반영합니다.
 
 ### 3.3 `supported_modes()`
-1. `self.status()?`를 조회해 `info.is_enabled`가 `false`이면 빈 `Vec`를 즉시 반환합니다.
-2. 활성화 상태라면 PowerShell 스크립트 안에서 `Add-Type`으로 인라인 C# 클래스(`VddModeQuery`)를 컴파일해 Win32 `user32.dll`의 `EnumDisplayDevices`와 `EnumDisplaySettingsEx`를 직접 호출합니다.
-3. `DeviceString`에 `"Virtual Display Driver"`가 포함되거나 `DeviceID`에 `"MTTVDD"`가 포함되고, `StateFlags & 0x1`(`DISPLAY_DEVICE_ATTACHED_TO_DESKTOP`)이 켜진 어댑터를 찾습니다.
-4. 해당 어댑터의 모든 `DEVMODE`를 순회하며 `(Width, Height, RefreshRate)`를 JSON으로 출력합니다.
-5. `parse_display_modes_json()`이 단일 JSON 객체 또는 JSON 배열을 모두 처리한 뒤, `0` 이하 값을 걸러내고 `BTreeSet<VddDisplayMode>`로 중복을 제거해 오름차순 정렬된 목록을 반환합니다.
+1. `status()`를 확인해 비활성 상태이면 빈 `Vec`를 반환합니다.
+2. `EnumDisplayDevicesW`로 `DISPLAY_DEVICE_ATTACHED_TO_DESKTOP`이 켜진 VDD 어댑터를 찾고, `EnumDisplaySettingsExW`로 모든 `DEVMODEW`를 순회합니다.
+3. `(width, height, refresh_rate)`를 `BTreeSet<VddDisplayMode>`에 담아 중복을 제거하고 오름차순 정렬된 벡터로 반환합니다.
 
 ---
 
 ## 4. 검증 범위
 
-- **단위 테스트로 검증된 항목 (`cargo test`)**:
-  - 활성/비활성 PnP JSON 파싱 (`parses_enabled_pnp_device`, `parses_disabled_pnp_device`)
-  - 디스플레이 모드 배열/단일 객체 파싱 및 중복 제거·정렬 (`parses_and_deduplicates_display_modes`, `parses_single_display_mode_object`)
-  - PowerShell 작은따옴표 이스케이프 (`escapes_single_quotes_for_powershell`)
-- **실제 Windows 환경 통합 확인이 필요한 항목**:
-  - 실제 VDD 드라이버가 설치된 PC에서의 `status()`, `supported_modes()` 호출
-  - 관리자 권한 터미널에서의 `enable()`, `disable()`, `restart()` 동작
+- **`cargo test` 통과 항목 (4개 테스트, 0.03초)**:
+  - `filter_matches_hardware_id_and_friendly_name_case_insensitively`: 하드웨어 ID 및 이름 매칭 로직
+  - `is_installed_handles_missing_and_error_distinctly`: 미설치(`Ok(false)`)와 권한 오류(`Err(PermissionDenied)`) 구분
+  - `enable_disable_restart_transitions_state`: `MockVddBackend`를 통한 상태 전이 및 모드 목록 변화
+  - `native_status_and_modes_query_succeeds_without_powershell`: 실제 Windows PC에서 Win32 SetupAPI/CfgMgr32/GDI 직접 호출 검증
+- **관리자 권한 필요 항목**:
+  - `enable()`, `disable()`, `restart()` 실제 장치 토글은 관리자 권한(Elevated) 터미널에서 실행해 최종 확인합니다.

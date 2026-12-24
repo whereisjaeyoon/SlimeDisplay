@@ -14,7 +14,7 @@
     }
     * { box-sizing: border-box; }
     body { margin: 0; min-width: 320px; }
-    button, input { font: inherit; }
+    button, input, select { font: inherit; }
     button {
       padding: 9px 14px;
       color: #f5f7fb;
@@ -27,7 +27,7 @@
     button:disabled { opacity: .45; cursor: not-allowed; }
     button.primary { background: #176b55; border-color: #248b6d; }
     button.danger { background: #762f39; border-color: #9c414d; }
-    input {
+    input, select {
       width: 100%;
       padding: 9px 10px;
       color: #f5f7fb;
@@ -80,6 +80,18 @@
     .badge { flex: none; padding: 2px 8px; color: #b7c8df; background: #23344b; border-radius: 20px; font-size: 12px; }
     #notice { min-height: 23px; color: #a9bad0; font-size: 13px; }
     #notice.error { color: #ff9a9a; }
+    #log {
+      max-height: 180px;
+      margin: 0;
+      padding: 12px;
+      overflow: auto;
+      border: 1px solid #202c3c;
+      border-radius: 7px;
+      background: #0e1621;
+      color: #9fb0c2;
+      font-size: 12px;
+      white-space: pre-wrap;
+    }
     @media (max-width: 700px) {
       header { align-items: flex-start; flex-direction: column; }
       .grid { grid-template-columns: 1fr; }
@@ -133,12 +145,37 @@
       </div>
       <div class="actions"><button id="create-display" class="primary">디스플레이 생성</button></div>
     </section>
+    <section id="vdd-card" class="card" hidden>
+      <h2>Windows VDD 관리</h2>
+      <p id="vdd-state" class="device-name">불러오는 중…</p>
+      <div id="vdd-details" class="muted">—</div>
+      <div style="margin-top:14px">
+        <label>지원 모드 프리셋
+          <select id="vdd-modes" disabled>
+            <option value="">불러오는 중…</option>
+          </select>
+        </label>
+      </div>
+      <div class="actions">
+        <button id="vdd-refresh">VDD 새로고침</button>
+        <button id="vdd-enable" class="primary" disabled>VDD 활성화</button>
+        <button id="vdd-disable" class="danger" disabled>VDD 비활성화</button>
+        <button id="vdd-restart" disabled>VDD 재시작</button>
+      </div>
+    </section>
     <section class="card">
       <div class="session-heading">
         <div><h2 style="margin-bottom:2px">연결된 클라이언트</h2><span id="session-count" class="muted">0개 세션</span></div>
         <button id="refresh-sessions">세션 새로고침</button>
       </div>
       <div id="sessions" class="session-list"><div class="empty">불러오는 중…</div></div>
+    </section>
+    <section class="card">
+      <div class="session-heading">
+        <h2 style="margin:0">로그</h2>
+        <button id="clear-log">로그 지우기</button>
+      </div>
+      <pre id="log" aria-live="polite" style="margin-top:12px"></pre>
     </section>
   </main>
   <script>
@@ -147,9 +184,17 @@
     tokenInput.value = localStorage.getItem("slimedisplay-token") || "";
     $("api-address").textContent = location.host;
 
+    function log(message) {
+      const time = new Date().toLocaleTimeString();
+      $("log").textContent = `[${time}] ${message}\n${$("log").textContent}`;
+    }
+
     function setNotice(message, isError = false) {
       $("notice").textContent = message;
       $("notice").classList.toggle("error", isError);
+      if (message) {
+        log(isError ? `[오류] ${message}` : message);
+      }
     }
 
     async function request(path, { auth = false, ...options } = {}) {
@@ -205,6 +250,57 @@
       $("stop-stream").disabled = !["Capturing", "Encoding"].includes(display.state);
     }
 
+    function renderVdd(vdd) {
+      const card = $("vdd-card");
+      if (!vdd || !vdd.supported) {
+        card.hidden = true;
+        return;
+      }
+      card.hidden = false;
+
+      if (vdd.error) {
+        $("vdd-state").textContent = "조회 오류";
+        $("vdd-details").textContent = vdd.error;
+      } else if (!vdd.installed || !vdd.device) {
+        $("vdd-state").textContent = "VDD 미설치";
+        $("vdd-details").textContent = "Windows Virtual Display Driver가 감지되지 않았습니다.";
+      } else {
+        $("vdd-state").textContent = vdd.device.is_enabled ? "활성" : "비활성";
+        $("vdd-details").textContent = `${vdd.device.friendly_name} · ${vdd.device.instance_id}`;
+      }
+
+      const installed = Boolean(vdd.installed && vdd.device);
+      const enabled = Boolean(vdd.device && vdd.device.is_enabled);
+      $("vdd-enable").disabled = !installed || enabled;
+      $("vdd-disable").disabled = !installed || !enabled;
+      $("vdd-restart").disabled = !installed;
+
+      const select = $("vdd-modes");
+      const previous = select.value;
+      select.replaceChildren();
+      const modes = Array.isArray(vdd.modes) ? vdd.modes : [];
+      if (!modes.length) {
+        select.disabled = true;
+        select.add(new Option(enabled ? "지원 모드 없음" : "VDD 비활성 상태", ""));
+        return;
+      }
+
+      select.disabled = false;
+      select.add(new Option(`지원 모드 선택 (${modes.length}개)`, ""));
+      for (const mode of modes) {
+        const value = `${mode.width}x${mode.height}x${mode.refresh_rate}`;
+        select.add(new Option(`${mode.width} × ${mode.height} · ${mode.refresh_rate} Hz`, value));
+      }
+      if (previous && [...select.options].some((opt) => opt.value === previous)) {
+        select.value = previous;
+      }
+    }
+
+    async function refreshVdd() {
+      const vdd = await request("/api/vdd");
+      renderVdd(vdd);
+    }
+
     async function refreshSessions() {
       const sessions = await request("/api/sessions", { auth: true });
       $("session-count").textContent = `${sessions.length}개 세션`;
@@ -228,10 +324,10 @@
       }
     }
 
-    async function refreshAll() {
-      setNotice("");
+    async function refreshAll(clearNotice = false) {
+      if (clearNotice) setNotice("");
       try {
-        await Promise.all([refreshDevice(), refreshDisplay()]);
+        await Promise.all([refreshDevice(), refreshDisplay(), refreshVdd()]);
         $("health-dot").classList.add("online");
         $("health-label").textContent = "서버 연결됨";
       } catch (error) {
@@ -261,7 +357,10 @@
         setNotice(`${label} 완료`);
         await refreshAll();
       } catch (error) {
-        setNotice(`${label} 실패: ${error.message}`, true);
+        const message = error.message.includes("administrator privileges")
+          ? "관리자 권한으로 SlimeDisplay-server를 실행해야 VDD를 활성화/비활성화할 수 있습니다."
+          : error.message;
+        setNotice(`${label} 실패: ${message}`, true);
       }
     }
 
@@ -270,7 +369,8 @@
       setNotice("관리 토큰을 이 브라우저에 저장했습니다.");
       refreshSessions().catch((error) => setNotice(error.message, true));
     };
-    $("refresh").onclick = refreshAll;
+    $("refresh").onclick = () => refreshAll(true);
+    $("clear-log").onclick = () => { $("log").textContent = ""; };
     $("refresh-sessions").onclick = () => refreshSessions().catch((error) => setNotice(error.message, true));
     $("create-display").onclick = () => performAction("디스플레이 생성", async () => {
       await request("/api/display", {
@@ -292,6 +392,27 @@
       request("/api/stream/start", { method: "POST", auth: true }));
     $("stop-stream").onclick = () => performAction("스트림 중지", () =>
       request("/api/stream/stop", { method: "POST", auth: true }));
+    $("vdd-refresh").onclick = () => performAction("VDD 상태 조회", refreshVdd);
+    $("vdd-enable").onclick = () => performAction("VDD 활성화", async () => {
+      renderVdd(await request("/api/vdd/enable", { method: "POST", auth: true }));
+    });
+    $("vdd-disable").onclick = () => performAction("VDD 비활성화", async () => {
+      renderVdd(await request("/api/vdd/disable", { method: "POST", auth: true }));
+    });
+    $("vdd-restart").onclick = () => performAction("VDD 재시작", async () => {
+      renderVdd(await request("/api/vdd/restart", { method: "POST", auth: true }));
+    });
+    $("vdd-modes").onchange = (event) => {
+      const value = event.target.value;
+      if (!value) return;
+      const [width, height, fps] = value.split("x").map(Number);
+      if (width && height && fps) {
+        $("width").value = width;
+        $("height").value = height;
+        $("fps").value = fps;
+        setNotice(`VDD 프리셋 적용: ${width} × ${height} @ ${fps} Hz`);
+      }
+    };
 
     refreshAll();
     setInterval(refreshAll, 5000);

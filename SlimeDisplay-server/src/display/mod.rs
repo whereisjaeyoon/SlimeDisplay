@@ -3,6 +3,9 @@
 pub mod adapter;
 pub mod service;
 
+#[cfg(windows)]
+pub use slime_display_windows_vdd_manager as vdd;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 

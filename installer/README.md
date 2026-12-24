@@ -1,0 +1,75 @@
+# SlimeDisplay 배포 및 인스톨러 가이드
+
+GitHub Releases 기반 배포를 기준으로 Windows 및 macOS 패키징 전략과 런타임 요구 사항을 정리한 문서입니다.
+
+---
+
+## 1. 배포 전략 요약
+
+현재 구조에서는 **1단계 Portable ZIP 배포**로 시작하고, 비개발자 대상 설치 편의성이 필요해지는 시점에 **2단계 인스톨러(Inno Setup / WiX)** 를 추가하는 것을 권장합니다.
+
+| 단계 | 방식 | 장점 | 적용 시점 |
+|---|---|---|---|
+| **1단계 (권장 시작점)** | Portable ZIP (`GitHub Releases`) | 코드 서명 부담이 적고 패키징/디버깅이 단순함 | 초기 테스트 및 개발자/얼리어답터 배포 |
+| **2단계** | Windows 인스톨러 (Inno Setup `.exe` / WiX `.msi`) | VDD·VC++ 런타임·방화벽·관리자 바로가기 원클릭 설치 | 일반 사용자 대상 정식 배포 |
+
+---
+
+## 2. Windows 배포 시 필요한 파일 및 런타임
+
+### 2.1 실행 파일과 함께 포함할 프로젝트 파일 (`--features native` Release 빌드)
+
+```text
+SlimeDisplay-windows-x64/
+├── slime-display-server.exe        # cargo build --release --features native
+├── SlimeDisplay-windows-core.dll   # Release | x64 빌드 산출물
+├── run.ps1 (또는 run.bat)           # 실행 스크립트 (관리자 권한 안내 및 기본 환경변수)
+└── vdd_settings.xml                # 권장 해상도/주사율 프리셋 예시
+```
+
+- `slime-display-server.exe`는 정적 관리 콘솔(`frontend/test.html`)을 내장하고 있으며, 런타임에는 **`SlimeDisplay-windows-core.dll`** 1개만 같은 폴더(또는 `PATH`)에 있으면 동작합니다.
+- `SlimeDisplay.lib`는 빌드 링크 시에만 필요하므로 배포 패키지에 포함하지 않습니다.
+- `Debug` 빌드된 `SlimeDisplay-windows-core.dll`은 재배포가 불가한 디버그 CRT(`VCRUNTIME140D.dll` 등)에 의존하므로 배포에는 반드시 **`Release | x64`** 빌드를 사용합니다.
+
+### 2.2 대상 PC 선행 요구 사항 (또는 인스톨러 자동 설치 항목)
+
+1. **Virtual Display Driver (VDD)**
+   - Windows에서 가상 모니터를 노출하는 커널/PnP 드라이버 (`Root\MttVDD`).
+   - `SlimeDisplay-windows-vdd-manager`가 관리자 권한으로 이 장치의 활성화/비활성화를 제어합니다.
+2. **Microsoft Visual C++ Redistributable (x64)**
+   - `SlimeDisplay-windows-core.dll`(`/MD`)과 `slime-display-server.exe`가 동적 CRT에 의존하므로 `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, `MSVCP140.dll`이 필요합니다.
+   - *(옵션)* `SlimeDisplay-windows-core`를 `/MT`(정적 CRT 링크)로 전환하면 VC++ Redistributable 의존성을 줄일 수 있습니다.
+3. **Windows 기본 시스템 DLL (OS 내장)**
+   - `d3d11.dll`, `dxgi.dll`: DXGI Desktop Duplication 캡처 및 D3D11 Video Processor (BGRA → NV12)
+   - `MFPlat.DLL`, `ole32.dll`: Media Foundation H.264 인코딩 및 COM 초기화
+   - `USER32.dll`, `GDI32.dll`: 디스플레이 열거·해상도 전환 및 GDI 폴백 캡처
+   - `setupapi.dll`, `cfgmgr32.dll`: VDD PnP 장치 상태 조회 및 활성화/비활성화
+   - `ws2_32.dll`, `IPHLPAPI.DLL`, `bcrypt.dll`: HTTP/WebSocket/WebRTC 네트워크 및 암호화
+
+---
+
+## 3. macOS 배포 구성
+
+- **아티팩트 (`SlimeDisplay-macos-arm64.tar.gz`)**
+  - `slime-display-server` (`cargo build --release --features native`)
+  - `SlimeDisplay_mac_core.framework` (`Release` 빌드, 실행 파일과 같은 디렉터리 기준 rpath 설정)
+- **주의 사항**: 실행하는 터미널/앱에 macOS **화면 및 시스템 오디오 녹음** 권한이 필요합니다.
+
+---
+
+## 4. 인스톨러(2단계)에 포함할 자동화 항목 (Windows)
+
+Inno Setup 또는 WiX Toolset으로 인스톨러를 구성할 때 다음 작업을 순서대로 처리하도록 설계합니다.
+
+1. `slime-display-server.exe` 및 `SlimeDisplay-windows-core.dll` 설치
+2. VC++ Redistributable (x64) 미설치 시 자동 설치
+3. Virtual Display Driver (VDD) 설치 및 기본 `vdd_settings.xml` 배치
+4. Windows 방화벽 인바운드 규칙 추가 (TCP `8080`)
+5. **관리자 권한으로 실행** 옵션이 켜진 바로가기 생성 (웹 콘솔에서 VDD 제어 가능하도록)
+
+---
+
+## 5. GitHub Releases 자동화 권장 흐름
+
+- `v*` 태그(예: `v0.1.0`) 푸시 시 GitHub Actions(`windows-latest`, `macos-latest`)에서 각각 Release 빌드를 수행합니다.
+- 플랫폼별 아카이브(`SlimeDisplay-windows-x64.zip`, `SlimeDisplay-macos-arm64.tar.gz`)를 생성해 GitHub Release 에셋으로 자동 업로드합니다.

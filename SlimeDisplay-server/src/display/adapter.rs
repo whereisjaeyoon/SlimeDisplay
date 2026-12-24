@@ -58,6 +58,8 @@ mod native {
     };
 
     use bytes::Bytes;
+    #[cfg(windows)]
+    use slime_display_windows_vdd_manager::{VddError, VddManager};
     use tracing::warn;
 
     use super::{DisplayBackend, FrameSink};
@@ -78,6 +80,10 @@ mod native {
     pub struct NativeAdapter {
         handle: NonNull<sys::SD_Handle>,
         callback_ctx: Option<Box<CallbackContext>>,
+        #[cfg(windows)]
+        vdd_manager: VddManager,
+        #[cfg(windows)]
+        vdd_enabled_by_us: bool,
     }
 
     // SAFETY: the handle is only used through `&mut self` (DisplayService sits behind
@@ -92,6 +98,10 @@ mod native {
             Ok(Self {
                 handle,
                 callback_ctx: None,
+                #[cfg(windows)]
+                vdd_manager: VddManager::new(),
+                #[cfg(windows)]
+                vdd_enabled_by_us: false,
             })
         }
 
@@ -102,16 +112,27 @@ mod native {
 
     impl DisplayBackend for NativeAdapter {
         fn create_virtual_display(&mut self, config: DisplayConfig) -> Result<(), SdError> {
+            #[cfg(windows)]
+            self.ensure_windows_vdd_enabled()?;
+
             let config = sys::SD_DisplayConfig {
                 width: config.width,
                 height: config.height,
                 fps: config.fps,
             };
-            check(unsafe { sys::sd_create_virtual_display(self.raw(), &config) })
+            let result = check(unsafe { sys::sd_create_virtual_display(self.raw(), &config) });
+            #[cfg(windows)]
+            if result.is_err() {
+                self.restore_windows_vdd();
+            }
+            result
         }
 
         fn destroy_virtual_display(&mut self) -> Result<(), SdError> {
-            check(unsafe { sys::sd_destroy_virtual_display(self.raw()) })
+            let result = check(unsafe { sys::sd_destroy_virtual_display(self.raw()) });
+            #[cfg(windows)]
+            self.restore_windows_vdd();
+            result
         }
 
         fn display_info(&mut self) -> Result<DisplayInfo, SdError> {
@@ -176,12 +197,55 @@ mod native {
         }
     }
 
+    #[cfg(windows)]
+    impl NativeAdapter {
+        fn ensure_windows_vdd_enabled(&mut self) -> Result<(), SdError> {
+            match self.vdd_manager.status() {
+                Ok(info) if info.is_enabled => Ok(()),
+                Ok(_) => match self.vdd_manager.enable() {
+                    Ok(()) => {
+                        self.vdd_enabled_by_us = true;
+                        Ok(())
+                    }
+                    Err(VddError::PermissionDenied) => {
+                        warn!("administrator privileges are required to enable the Windows VDD device");
+                        Err(SdError::PermissionDenied)
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "failed to enable Windows VDD device");
+                        Err(SdError::Initialization)
+                    }
+                },
+                Err(VddError::NotInstalled) => {
+                    warn!("Windows Virtual Display Driver is not installed");
+                    Err(SdError::NotSupported)
+                }
+                Err(VddError::PermissionDenied) => Err(SdError::PermissionDenied),
+                Err(err) => {
+                    warn!(error = %err, "failed to query Windows VDD status");
+                    Err(SdError::Initialization)
+                }
+            }
+        }
+
+        fn restore_windows_vdd(&mut self) {
+            if self.vdd_enabled_by_us {
+                if let Err(err) = self.vdd_manager.disable() {
+                    warn!(error = %err, "failed to disable Windows VDD device on cleanup");
+                }
+                self.vdd_enabled_by_us = false;
+            }
+        }
+    }
+
     impl Drop for NativeAdapter {
         fn drop(&mut self) {
             if self.callback_ctx.is_some() {
                 let _ = self.set_frame_sink(None);
             }
             unsafe { sys::sd_destroy(self.raw()) };
+            #[cfg(windows)]
+            self.restore_windows_vdd();
             // Any remaining callback_ctx is dropped after sd_destroy, so it outlives the handle.
         }
     }
