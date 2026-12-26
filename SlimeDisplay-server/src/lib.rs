@@ -3,7 +3,6 @@
 
 pub mod api;
 pub mod config;
-pub mod discovery;
 pub mod display;
 pub mod ffi;
 pub mod security;
@@ -22,7 +21,6 @@ use tracing::{info, warn};
 use crate::{
     api::AppState,
     config::Config,
-    discovery::{DnsService, MdnsDnsService},
     display::DisplayService,
     security::AuthService,
     streaming::StreamManager,
@@ -73,12 +71,6 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
             .await
     });
 
-    // 8. mDNS advertisement.
-    let discovery = MdnsDnsService::new()?;
-    discovery
-        .start_advertising(&config.device_name, local_addr.port())
-        .await?;
-
     tokio::signal::ctrl_c().await?;
     info!("shutting down");
 
@@ -87,9 +79,6 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     peers.close_all().await;
     if let Err(e) = display.lock().await.shutdown() {
         warn!(error = %e, "display shutdown failed");
-    }
-    if let Err(e) = discovery.stop().await {
-        warn!(error = %e, "failed to stop mDNS");
     }
     let _ = stop_tx.send(());
     server.await??;
