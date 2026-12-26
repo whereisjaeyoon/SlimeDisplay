@@ -22,7 +22,11 @@ const ui = {
   log: $("log"),
 };
 
-ui.serverUrl.value = localStorage.getItem("slimedisplay-server-url") || ui.serverUrl.value;
+const defaultServerUrl =
+  location.protocol.startsWith("http") && location.pathname.startsWith("/client")
+    ? location.origin
+    : ui.serverUrl.value;
+ui.serverUrl.value = localStorage.getItem("slimedisplay-server-url") || defaultServerUrl;
 ui.token.value = localStorage.getItem("slimedisplay-test-token") || "";
 
 function saveSettings() {

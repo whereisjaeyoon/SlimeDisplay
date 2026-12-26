@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sample 09 — High-Contrast Editorial</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --ink: #000000;
+      --muted: #555555;
+      --blue: #0047ff;
+      --sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+      --mono: ui-monospace, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 var(--sans); }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 28px 20px; }
+    header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #000; padding-bottom: 12px; margin-bottom: 20px; }
+    h1 { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: -0.03em; }
+    .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+    .box { border: 1.5px solid #000; padding: 18px; }
+    .full { grid-column: 1 / -1; }
+    h2 { margin: 0 0 12px; font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; }
+    .qr-flex { display: flex; gap: 20px; align-items: center; }
+    .f3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    label { display: grid; gap: 4px; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+    input, select { width: 100%; border: 1.5px solid #000; padding: 8px 10px; font: 13px var(--mono); background: #fff; color: #000; }
+    .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    button { border: 1.5px solid #000; background: #fff; color: #000; padding: 8px 14px; font: 700 12.5px var(--sans); cursor: pointer; }
+    button.blue { background: var(--blue); border-color: var(--blue); color: #fff; }
+    pre { margin: 0; background: #f4f4f4; border: 1.5px solid #000; padding: 12px; font: 12px/1.5 var(--mono); }
+    @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } .qr-flex { flex-direction: column; align-items: flex-start; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>SLIMEDISPLAY CONSOLE · 09</h1>
+      <span style="font:13px var(--mono)">192.168.4.24:8080</span>
+    </header>
+    <div class="grid">
+      <div class="box full">
+        <h2>Client Access (QR / URL)</h2>
+        <div class="qr-flex">
+          <svg viewBox="0 0 21 21" width="96" height="96" shape-rendering="crispEdges">
+            <rect width="21" height="21" fill="#fff"/>
+            <path fill="#000" d="M0 0h7v7H0zM1 1v5h5V1zM2 2h3v3H2zM14 0h7v7h-7zM15 1v5h5V1zM16 2h3v3h-3zM0 14h7v7H0zM1 15v5h5v-5zM2 16h3v3H2zM9 1h2v2H9zM9 5h2v4H9zM12 2h1v4h-1zM8 9h5v2H8zM15 9h3v2h-3zM19 9h2v4h-2zM9 13h2v3H9zM13 13h3v2h-3zM17 15h4v2h-4zM12 17h4v4h-4zM18 19h3v2h-3z"/>
+          </svg>
+          <div>
+            <div style="font:14px var(--mono);margin-bottom:6px">http://192.168.4.24:8080/client/</div>
+            <div style="font:12px var(--mono);color:var(--muted);margin-bottom:10px">TOKEN: local-dev-token</div>
+            <div class="btns" style="margin-top:0"><button>COPY CLIENT URL</button><button>COPY TOKEN</button></div>
+          </div>
+        </div>
+      </div>
+      <div class="box">
+        <h2>Display &amp; Stream</h2>
+        <div class="f3">
+          <label>W<input value="1920"></label>
+          <label>H<input value="1080"></label>
+          <label>FPS<input value="60"></label>
+        </div>
+        <div class="btns"><button class="blue">CREATE</button><button>START</button><button>STOP</button></div>
+      </div>
+      <div class="box">
+        <h2>Windows VDD</h2>
+        <label>Mode<select><option>1920 × 1080 · 60 Hz</option></select></label>
+        <div class="btns"><button>ENABLE</button><button>DISABLE</button><button>RESTART</button></div>
+      </div>
+      <div class="box full">
+        <h2>Log</h2>
+        <pre>[09:42:10] SERVER READY AT http://192.168.4.24:8080/</pre>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

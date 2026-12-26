@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sample 10 — Zinc Pro Utility</title>
+  <style>
+    :root {
+      --bg: #18181b;
+      --card: #202024;
+      --line: #2e2e34;
+      --fg: #fafafa;
+      --muted: #a1a1aa;
+      --sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+      --mono: ui-monospace, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 var(--sans); }
+    .wrap { max-width: 1100px; margin: 0 auto; padding: 26px 20px; display: grid; gap: 16px; }
+    header { display: flex; justify-content: space-between; align-items: center; }
+    .banner { display: flex; justify-content: space-between; align-items: center; gap: 20px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+    .banner-left { display: flex; align-items: center; gap: 16px; }
+    .qr { background: #fff; padding: 6px; border-radius: 6px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+    h2 { margin: 0 0 12px; font-size: 13.5px; font-weight: 600; color: var(--muted); }
+    .f3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+    input, select { width: 100%; background: var(--bg); border: 1px solid var(--line); color: var(--fg); border-radius: 6px; padding: 8px; font: 13px var(--sans); }
+    .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    button { background: #2a2a30; border: 1px solid #3c3c44; color: var(--fg); border-radius: 6px; padding: 7px 12px; font-size: 12.5px; cursor: pointer; }
+    button.white { background: #fafafa; color: #18181b; border-color: #fafafa; font-weight: 600; }
+    pre { margin: 0; background: #121215; border: 1px solid var(--line); border-radius: 8px; padding: 12px; font: 12px/1.5 var(--mono); color: var(--muted); height: 110px; overflow: auto; }
+    @media (max-width: 900px) { .grid-3 { grid-template-columns: 1fr; } .banner { flex-direction: column; align-items: flex-start; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <strong style="font-size:17px">SlimeDisplay Console <span style="color:var(--muted);font-weight:400">· Sample 10</span></strong>
+      <span style="font:12.5px var(--mono);color:var(--muted)">192.168.4.24:8080</span>
+    </header>
+
+    <section class="banner">
+      <div class="banner-left">
+        <div class="qr">
+          <svg viewBox="0 0 21 21" width="76" height="76" shape-rendering="crispEdges">
+            <rect width="21" height="21" fill="#fff"/>
+            <path fill="#18181b" d="M0 0h7v7H0zM1 1v5h5V1zM2 2h3v3H2zM14 0h7v7h-7zM15 1v5h5V1zM16 2h3v3h-3zM0 14h7v7H0zM1 15v5h5v-5zM2 16h3v3H2zM9 1h2v2H9zM9 5h2v4H9zM12 2h1v4h-1zM8 9h5v2H8zM15 9h3v2h-3zM19 9h2v4h-2zM9 13h2v3H9zM13 13h3v2h-3zM17 15h4v2h-4zM12 17h4v4h-4zM18 19h3v2h-3z"/>
+          </svg>
+        </div>
+        <div>
+          <div style="font-size:12px;color:var(--muted)">클라이언트 접속 주소 (QR 스캔)</div>
+          <div style="font:14px var(--mono);margin:2px 0">http://192.168.4.24:8080/client/</div>
+          <div style="font:12px var(--mono);color:var(--muted)">Token: local-dev-token</div>
+        </div>
+      </div>
+      <div class="btns" style="margin-top:0">
+        <button>주소 복사</button>
+        <button>토큰 복사</button>
+      </div>
+    </section>
+
+    <div class="grid-3">
+      <section class="card">
+        <h2>디스플레이 · 스트림</h2>
+        <div class="f3">
+          <label>너비<input value="1920"></label>
+          <label>높이<input value="1080"></label>
+          <label>FPS<input value="60"></label>
+        </div>
+        <div class="btns"><button class="white">생성</button><button>시작</button><button>중지</button></div>
+      </section>
+      <section class="card">
+        <h2>Windows VDD</h2>
+        <label>지원 모드<select><option>1920 × 1080 · 60 Hz</option></select></label>
+        <div class="btns"><button>활성화</button><button>비활성화</button><button>재시작</button></div>
+      </section>
+      <section class="card">
+        <h2>연결된 세션 (1)</h2>
+        <div style="font:12.5px var(--mono);padding:8px 10px;background:var(--bg);border:1px solid var(--line);border-radius:6px">
+          sess_8f42a9c1 · connected
+        </div>
+      </section>
+    </div>
+
+    <section class="card">
+      <h2>로그</h2>
+      <pre>[09:42:10] http://192.168.4.24:8080/client/ 서빙 준비 완료</pre>
+    </section>
+  </div>
+</body>
+</html>

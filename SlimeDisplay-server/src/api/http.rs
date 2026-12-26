@@ -2,8 +2,8 @@
 
 use axum::{
     extract::State,
-    http::{header::AUTHORIZATION, HeaderMap, StatusCode},
-    response::{Html, IntoResponse, Response},
+    http::{header, header::AUTHORIZATION, HeaderMap, StatusCode},
+    response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -21,6 +21,10 @@ use crate::{
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(index))
+        .route("/client", get(|| async { Redirect::permanent("/client/") }))
+        .route("/client/", get(client_index))
+        .route("/client/app.js", get(client_js))
+        .route("/client/styles.css", get(client_css))
         .route("/api/health", get(health))
         .route("/api/device", get(device))
         .route(
@@ -40,6 +44,24 @@ pub fn routes() -> Router<AppState> {
 
 async fn index() -> Html<&'static str> {
     Html(include_str!("../../frontend/test.html"))
+}
+
+async fn client_index() -> Html<&'static str> {
+    Html(include_str!("../../../SlimeDisplay-client/web-test/index.html"))
+}
+
+async fn client_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        include_str!("../../../SlimeDisplay-client/web-test/app.js"),
+    )
+}
+
+async fn client_css() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        include_str!("../../../SlimeDisplay-client/web-test/styles.css"),
+    )
 }
 
 #[derive(Debug)]

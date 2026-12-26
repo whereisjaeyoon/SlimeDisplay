@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sample 06 — Broadcast Instrument</title>
+  <style>
+    :root {
+      --bg: #131513;
+      --panel: #191c19;
+      --line: #2d322d;
+      --fg: #e2e6df;
+      --muted: #848c82;
+      --amber: #d99b26;
+      --mono: "JetBrains Mono", Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.45 var(--mono); }
+    .frame { max-width: 1120px; margin: 0 auto; padding: 20px; }
+    header { display: flex; justify-content: space-between; align-items: center; border: 1px solid var(--line); background: var(--panel); padding: 10px 14px; margin-bottom: 14px; }
+    .led { display: inline-block; width: 8px; height: 8px; background: var(--amber); margin-right: 8px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr 300px; gap: 12px; }
+    .mod { border: 1px solid var(--line); background: var(--panel); padding: 14px; }
+    .mod-h { font-size: 11px; color: var(--amber); border-bottom: 1px solid var(--line); padding-bottom: 8px; margin-bottom: 12px; letter-spacing: 0.08em; }
+    .f3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+    label { display: grid; gap: 4px; font-size: 11px; color: var(--muted); }
+    input, select { width: 100%; background: var(--bg); border: 1px solid var(--line); color: var(--fg); padding: 7px 8px; font: 12.5px var(--mono); border-radius: 2px; }
+    .btns { display: flex; gap: 6px; flex-wrap: wrap; }
+    button { background: #232823; border: 1px solid #3a413a; color: var(--fg); padding: 7px 10px; font: 12px var(--mono); border-radius: 2px; cursor: pointer; }
+    button.act { background: var(--amber); color: #131513; border-color: var(--amber); font-weight: 700; }
+    .qr { background: #fff; padding: 8px; width: fit-content; margin: 0 auto 10px; }
+    .addr { font-size: 11.5px; text-align: center; word-break: break-all; color: var(--fg); margin-bottom: 10px; }
+    pre { grid-column: 1 / -1; margin: 0; border: 1px solid var(--line); background: #0e100e; padding: 12px; color: var(--muted); font-size: 12px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <header>
+      <div><span class="led"></span>SLIMEDISPLAY // CONSOLE [SAMPLE 06]</div>
+      <div style="color:var(--muted)">192.168.4.24:8080</div>
+    </header>
+    <div class="grid">
+      <div class="mod">
+        <div class="mod-h">01 // DISPLAY &amp; ENCODER</div>
+        <div class="f3">
+          <label>W<input value="1920"></label>
+          <label>H<input value="1080"></label>
+          <label>FPS<input value="60"></label>
+        </div>
+        <div class="btns"><button class="act">CREATE</button><button>STREAM ON</button><button>STOP</button><button>DESTROY</button></div>
+      </div>
+      <div class="mod">
+        <div class="mod-h">02 // WINDOWS VDD</div>
+        <label style="margin-bottom:12px">MODE<select><option>1920x1080 @ 60Hz</option></select></label>
+        <div class="btns"><button>ENABLE</button><button>DISABLE</button><button>RESTART</button></div>
+      </div>
+      <div class="mod">
+        <div class="mod-h">03 // CLIENT QR</div>
+        <div class="qr">
+          <svg viewBox="0 0 21 21" width="104" height="104" shape-rendering="crispEdges">
+            <rect width="21" height="21" fill="#fff"/>
+            <path fill="#131513" d="M0 0h7v7H0zM1 1v5h5V1zM2 2h3v3H2zM14 0h7v7h-7zM15 1v5h5V1zM16 2h3v3h-3zM0 14h7v7H0zM1 15v5h5v-5zM2 16h3v3H2zM9 1h2v2H9zM9 5h2v4H9zM12 2h1v4h-1zM8 9h5v2H8zM15 9h3v2h-3zM19 9h2v4h-2zM9 13h2v3H9zM13 13h3v2h-3zM17 15h4v2h-4zM12 17h4v4h-4zM18 19h3v2h-3z"/>
+          </svg>
+        </div>
+        <div class="addr">http://192.168.4.24:8080/client/</div>
+        <div class="btns" style="justify-content:center"><button>COPY URL</button><button>COPY TOKEN</button></div>
+      </div>
+      <pre>[09:42:10] READY // CLIENT ENDPOINT http://192.168.4.24:8080/client/</pre>
+    </div>
+  </div>
+</body>
+</html>

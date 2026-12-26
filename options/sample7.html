@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sample 07 — Warm Stationery</title>
+  <style>
+    :root {
+      --bg: #f6f3ec;
+      --card: #fdfcf8;
+      --line: #e4dfd3;
+      --ink: #2c2925;
+      --muted: #7a746b;
+      --forest: #2d6a4f;
+      --sans: "Pretendard", -apple-system, BlinkMacSystemFont, sans-serif;
+      --mono: ui-monospace, Menlo, monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.55 var(--sans); }
+    .wrap { max-width: 980px; margin: 0 auto; padding: 32px 20px; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 22px; }
+    h1 { margin: 0; font-size: 20px; font-weight: 600; }
+    .cols { display: grid; grid-template-columns: 1fr 320px; gap: 18px; }
+    .stack { display: grid; gap: 16px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+    h2 { margin: 0 0 12px; font-size: 14px; font-weight: 600; color: var(--muted); }
+    .f3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+    input, select { width: 100%; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); padding: 8px 10px; font: 13px var(--sans); }
+    .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    button { border: 1px solid var(--line); background: #fff; color: var(--ink); border-radius: 8px; padding: 8px 13px; font-size: 13px; cursor: pointer; }
+    button.primary { background: var(--forest); border-color: var(--forest); color: #fff; }
+    .qr-box { text-align: center; padding: 12px; background: #fff; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 12px; }
+    .mono { font: 12px var(--mono); color: var(--muted); word-break: break-all; }
+    pre { margin: 0; background: #f1ede4; border-radius: 8px; padding: 12px; font: 12px/1.5 var(--mono); color: #5b554c; }
+    @media (max-width: 780px) { .cols { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>SlimeDisplay Console <span style="font-weight:400;color:var(--muted)">· Sample 07</span></h1>
+      <span class="mono">192.168.4.24:8080</span>
+    </header>
+    <div class="cols">
+      <div class="stack">
+        <div class="card">
+          <h2>가상 디스플레이</h2>
+          <div class="f3">
+            <label>너비<input value="1920"></label>
+            <label>높이<input value="1080"></label>
+            <label>FPS<input value="60"></label>
+          </div>
+          <div class="btns"><button class="primary">생성</button><button>스트림 시작</button><button>중지</button><button>제거</button></div>
+        </div>
+        <div class="card">
+          <h2>Windows VDD</h2>
+          <label>해상도 프리셋<select><option>1920 × 1080 · 60 Hz</option></select></label>
+          <div class="btns"><button>활성화</button><button>비활성화</button><button>재시작</button></div>
+        </div>
+        <div class="card">
+          <h2>로그</h2>
+          <pre>[09:42:10] 서버 준비됨 · 192.168.4.24:8080</pre>
+        </div>
+      </div>
+      <div class="stack">
+        <div class="card">
+          <h2>클라이언트 QR 접속</h2>
+          <div class="qr-box">
+            <svg viewBox="0 0 21 21" width="136" height="136" shape-rendering="crispEdges">
+              <rect width="21" height="21" fill="#fff"/>
+              <path fill="#2c2925" d="M0 0h7v7H0zM1 1v5h5V1zM2 2h3v3H2zM14 0h7v7h-7zM15 1v5h5V1zM16 2h3v3h-3zM0 14h7v7H0zM1 15v5h5v-5zM2 16h3v3H2zM9 1h2v2H9zM9 5h2v4H9zM12 2h1v4h-1zM8 9h5v2H8zM15 9h3v2h-3zM19 9h2v4h-2zM9 13h2v3H9zM13 13h3v2h-3zM17 15h4v2h-4zM12 17h4v4h-4zM18 19h3v2h-3z"/>
+            </svg>
+          </div>
+          <div class="mono" style="margin-bottom:10px">http://192.168.4.24:8080/client/</div>
+          <div class="btns" style="margin-top:0"><button>주소 복사</button><button>토큰 복사</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

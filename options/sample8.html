@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sample 08 — Compact Split-Pane</title>
+  <style>
+    :root {
+      --bg: #16181d;
+      --side: #111317;
+      --card: #1d2026;
+      --line: #2a2e37;
+      --fg: #eef1f6;
+      --muted: #8b93a1;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --mono: ui-monospace, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--fg); font: 13.5px/1.5 var(--sans); }
+    .app { display: grid; grid-template-columns: 290px 1fr; min-height: 100vh; }
+    .side { background: var(--side); border-right: 1px solid var(--line); padding: 20px; display: flex; flex-direction: column; gap: 16px; }
+    .main { padding: 22px 24px; display: grid; gap: 16px; align-content: start; }
+    .qr-card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px; text-align: center; }
+    .qr-bg { background: #fff; padding: 8px; border-radius: 6px; display: inline-block; margin-bottom: 10px; }
+    .url { font: 11.5px var(--mono); color: var(--fg); word-break: break-all; margin-bottom: 10px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+    .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    h2 { margin: 0 0 12px; font-size: 14px; font-weight: 600; }
+    .f3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+    input, select { width: 100%; background: var(--side); border: 1px solid var(--line); color: var(--fg); border-radius: 6px; padding: 7px 9px; font: 13px var(--sans); }
+    .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    button { background: #262a33; border: 1px solid #363c48; color: var(--fg); border-radius: 6px; padding: 7px 12px; font-size: 12.5px; cursor: pointer; }
+    button.primary { background: #3b82f6; border-color: #3b82f6; color: #fff; }
+    pre { margin: 0; background: var(--side); border: 1px solid var(--line); border-radius: 6px; padding: 12px; font: 12px/1.5 var(--mono); color: var(--muted); }
+    @media (max-width: 840px) { .app, .row2 { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="side">
+      <strong style="font-size:16px">SlimeDisplay <span style="color:var(--muted);font-weight:400">S08</span></strong>
+      <div class="qr-card">
+        <div class="qr-bg">
+          <svg viewBox="0 0 21 21" width="120" height="120" shape-rendering="crispEdges">
+            <rect width="21" height="21" fill="#fff"/>
+            <path fill="#111317" d="M0 0h7v7H0zM1 1v5h5V1zM2 2h3v3H2zM14 0h7v7h-7zM15 1v5h5V1zM16 2h3v3h-3zM0 14h7v7H0zM1 15v5h5v-5zM2 16h3v3H2zM9 1h2v2H9zM9 5h2v4H9zM12 2h1v4h-1zM8 9h5v2H8zM15 9h3v2h-3zM19 9h2v4h-2zM9 13h2v3H9zM13 13h3v2h-3zM17 15h4v2h-4zM12 17h4v4h-4zM18 19h3v2h-3z"/>
+          </svg>
+        </div>
+        <div class="url">http://192.168.4.24:8080/client/</div>
+        <button style="width:100%">클라이언트 주소 복사</button>
+      </div>
+      <div style="font-size:12px;color:var(--muted)">
+        <div>콘솔: http://192.168.4.24:8080/</div>
+        <div>토큰: local-dev-token</div>
+      </div>
+    </aside>
+    <main class="main">
+      <div class="row2">
+        <div class="card">
+          <h2>디스플레이 · 스트림</h2>
+          <div class="f3">
+            <label>너비<input value="1920"></label>
+            <label>높이<input value="1080"></label>
+            <label>FPS<input value="60"></label>
+          </div>
+          <div class="btns"><button class="primary">생성</button><button>스트림 시작</button><button>중지</button></div>
+        </div>
+        <div class="card">
+          <h2>Windows VDD</h2>
+          <label>프리셋<select><option>1920 × 1080 · 60 Hz</option></select></label>
+          <div class="btns"><button>활성화</button><button>비활성화</button><button>재시작</button></div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>로그</h2>
+        <pre>[09:42:10] http://192.168.4.24:8080/client/ 서빙 중</pre>
+      </div>
+    </main>
+  </div>
+</body>
+</html>
