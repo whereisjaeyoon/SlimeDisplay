@@ -1,10 +1,10 @@
-name: Deploy Web Test to GitHub Pages
+name: Deploy UI Samples to GitHub Pages
 
 on:
   push:
     branches: [main]
     paths:
-      - 'SlimeDisplay-client/web-test/**'
+      - 'options/**'
       - '.github/workflows/deploy-pages.yml'
   workflow_dispatch:
 
@@ -35,7 +35,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: SlimeDisplay-client/web-test
+          path: options
 
       - name: Deploy
         id: deployment

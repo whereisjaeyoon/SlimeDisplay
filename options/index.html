@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SlimeDisplay Console — UI Samples</title>
+  <style>
+    :root {
+      --bg: #f6f6f4;
+      --card: #ffffff;
+      --ink: #161616;
+      --muted: #6b6b6b;
+      --line: #e2e2de;
+      --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--sans); }
+    .wrap { max-width: 960px; margin: 0 auto; padding: 40px 20px 64px; }
+    header { border-bottom: 1px solid var(--ink); padding-bottom: 14px; margin-bottom: 24px; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+    h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
+    .sub { font: 12px var(--mono); color: var(--muted); }
+    .list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      padding: 16px 18px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      text-decoration: none;
+      color: inherit;
+      transition: border-color .15s ease, transform .15s ease;
+    }
+    .item:hover { border-color: var(--ink); transform: translateY(-1px); }
+    .num { font: 12px var(--mono); color: var(--muted); margin-bottom: 2px; }
+    .name { font-size: 15px; font-weight: 600; }
+    .desc { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+    .arrow { font: 14px var(--mono); color: var(--muted); }
+    @media (max-width: 700px) { .list { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>SlimeDisplay Console UI Samples</h1>
+      <span class="sub">10 DESIGN OPTIONS</span>
+    </header>
+    <div class="list">
+      <a class="item" href="./sample1.html">
+        <div>
+          <div class="num">SAMPLE 01 · LIGHT</div>
+          <div class="name">Swiss Hardware Utility</div>
+          <div class="desc">오프화이트 · 1px 보더 · 시그널 오렌지 포인트</div>
+        </div>
+        <span class="arrow">→</span>
+      </a>
+      <a class="item" href="./sample2.html">
+        <div>
+          <div class="num">SAMPLE 02 · DARK</div>
+          <div class="name">Monochrome Matte Studio</div>
+          <div class="desc">매트 차콜 · 화이트/애쉬 · 좌측 QR 고정</div>
+        </div>
+        <span class="arrow">→</span>
+      </a>
+      <a class="item" href="./sample3.html">
+        <div>
+          <div class="num">SAMPLE 03 · DARK</div>
+          <div class="name">Linear Technical Minimal</div>
+          <div class="desc">쿨 블랙 · 좌측 사이드 레일 · 섹션 워크스페이스</div>
+        </div>
+        <span class="arrow">→</span>
+      </a>
+      <a class="item" href="./sample4.html">
+        <div>
+          <div class="num">SAMPLE 04 · LIGHT</div>
+          <div class="name">Paper &amp; Ink</div>
+          <div class="desc">순백 배경 · 구분선 기반 설정 화면 스타일</div>
+        </div>
+        <span class="arrow">→</span>
+      </a>
+      <a class="item" href="./sample5.html">
+        <div>
+          <div class="num">SAMPLE 05 · LIGHT</div>
+          <div class="name">Nordic Mist</div>
+          <div class="desc">쿨 스톤 배경 · 화이트 카드 · 슬레이트 블루</div>
+        </div>
+        <span class="arrow">→</span>
+      </a>
+      <a class="item" href="./sample6.html">
+        <div>
+          <div class="num">SAMPLE 06 · DARK</div>
+          <div class="name">Broadcast Instrument</div>
+          <div class="desc">올리브 블랙 · 모노스페이스 · 앰버 인디케이터</div>
+        </div>
+        <span class="arrow">→</span>
+      </a>
+      <a class="item" href="./sample7.html">
+        <div>
+          <div class="num">SAMPLE 07 · LIGHT</div>
+          <div class="name">Warm Stationery</div>
+          <div class="desc">웜 샌드 · 포레스트 그린 · 부드러운 문구류 톤</div>
+        </div>
+        <span class="arrow">→</span>
+      </a>
+      <a class="item" href="./sample8.html">
+        <div>
+          <div class="num">SAMPLE 08 · DARK</div>
+          <div class="name">Compact Split-Pane</div>
+          <div class="desc">좁은 다크 사이드바(QR) · 우측 2열 제어 카드</div>
+        </div>
+        <span class="arrow">→</span>
+      </a>
+      <a class="item" href="./sample9.html">
+        <div>
+          <div class="num">SAMPLE 09 · LIGHT</div>
+          <div class="name">High-Contrast Editorial</div>
+          <div class="desc">순백 · 1.5px 블랙 보더(0px 라운드) · 코발트 블루</div>
+        </div>
+        <span class="arrow">→</span>
+      </a>
+      <a class="item" href="./sample10.html">
+        <div>
+          <div class="num">SAMPLE 10 · DARK</div>
+          <div class="name">Zinc Pro Utility</div>
+          <div class="desc">징크 다크 · 상단 QR 배너 · 하단 3열 레이아웃</div>
+        </div>
+        <span class="arrow">→</span>
+      </a>
+    </div>
+  </div>
+</body>
+</html>
