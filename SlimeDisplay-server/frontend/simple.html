@@ -1,0 +1,530 @@
+<!doctype html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SlimeDisplay</title>
+  <style>
+    :root, [data-theme="dark"] {
+      --bg: #131513;
+      --surface: #191c19;
+      --inset: #0e100e;
+      --line: #2d322d;
+      --fg: #e2e6df;
+      --muted: #848c82;
+      --accent: #d99b26;
+      --accent-fg: #131513;
+      --danger: #d95b5b;
+      --danger-bg: #261616;
+      --danger-line: #572b2b;
+      --btn-bg: #232823;
+      --btn-line: #3a413a;
+      --radius: 2px;
+      --font-body: "JetBrains Mono", Consolas, ui-monospace, monospace;
+      --font-mono: "JetBrains Mono", Consolas, ui-monospace, monospace;
+    }
+
+    [data-theme="light"] {
+      --bg: #f6f3ec;
+      --surface: #fdfcf8;
+      --inset: #f1ede4;
+      --line: #e4dfd3;
+      --fg: #2c2925;
+      --muted: #7a746b;
+      --accent: #2d6a4f;
+      --accent-fg: #ffffff;
+      --danger: #b43c3c;
+      --danger-bg: #fdf2f2;
+      --danger-line: #e7c0c0;
+      --btn-bg: #ffffff;
+      --btn-line: #d9d3c5;
+      --radius: 10px;
+      --font-body: "Pretendard", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font: 14px/1.5 var(--font-body);
+      transition: background-color .15s ease, color .15s ease;
+    }
+    button, input { font: inherit; }
+    .wrap { max-width: 760px; margin: 0 auto; padding: 28px 20px 48px; display: grid; gap: 16px; }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--surface);
+      padding: 12px 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+    .led { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    .led.online { background: var(--accent); }
+    .header-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    .seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+    .seg button {
+      border: 0;
+      border-radius: 0;
+      padding: 5px 9px;
+      font-size: 11.5px;
+      background: var(--inset);
+      color: var(--muted);
+    }
+    .seg button.active { background: var(--accent); color: var(--accent-fg); font-weight: 700; }
+
+    .nav-link {
+      padding: 5px 10px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--inset);
+      color: var(--muted);
+      font: 11.5px var(--font-mono);
+      text-decoration: none;
+    }
+    .nav-link:hover { border-color: var(--accent); color: var(--fg); }
+
+    .card {
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--surface);
+      padding: 20px;
+    }
+    .card[hidden] { display: none; }
+    h2 { margin: 0 0 12px; font: 700 12px var(--font-mono); color: var(--accent); letter-spacing: 0.06em; text-transform: uppercase; }
+
+    .qr-grid { display: grid; grid-template-columns: 156px 1fr; gap: 20px; align-items: center; }
+    .qr-wrap {
+      width: 156px;
+      height: 156px;
+      padding: 9px;
+      background: #ffffff;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      display: grid;
+      place-items: center;
+    }
+    #qr-canvas { width: 136px; height: 136px; image-rendering: pixelated; }
+
+    .url-box {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 12px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--inset);
+      font: 12.5px var(--font-mono);
+      margin-bottom: 12px;
+    }
+    .url-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .row { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
+    label { display: grid; gap: 5px; font-size: 12px; color: var(--muted); flex: 1; min-width: 180px; }
+    input {
+      width: 100%;
+      background: var(--inset);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      color: var(--fg);
+      padding: 8px 10px;
+      font: 13px var(--font-mono);
+    }
+    input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+
+    button {
+      background: var(--btn-bg);
+      border: 1px solid var(--btn-line);
+      border-radius: var(--radius);
+      color: var(--fg);
+      padding: 8px 14px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button:disabled { opacity: 0.42; cursor: not-allowed; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 700; }
+    button.danger { background: var(--danger-bg); border-color: var(--danger-line); color: var(--danger); }
+
+    .status-line { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .big { margin: 0; font-size: 20px; font-weight: 700; }
+    .muted { font: 12.5px var(--font-mono); color: var(--muted); }
+    .notice { min-height: 20px; font: 12.5px var(--font-mono); color: var(--muted); }
+    .notice.error { color: var(--danger); }
+
+    @media (max-width: 640px) {
+      .qr-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <span id="health-dot" class="led"></span>
+        <span>SLIMEDISPLAY</span>
+      </div>
+      <div class="header-right">
+        <a class="nav-link" href="/detailed" data-i18n="nav_detailed">DETAILED</a>
+        <div class="seg" role="group" aria-label="Theme">
+          <button id="theme-dark" type="button">DARK</button>
+          <button id="theme-light" type="button">LIGHT</button>
+        </div>
+        <div class="seg" role="group" aria-label="Language">
+          <button id="lang-ko" type="button">KR</button>
+          <button id="lang-en" type="button">ENG</button>
+        </div>
+      </div>
+    </header>
+
+    <div id="notice" class="notice" role="status" aria-live="polite"></div>
+
+    <section class="card">
+      <h2 data-i18n="sec_connect">QR 코드로 클라이언트 연결</h2>
+      <div class="qr-grid">
+        <div class="qr-wrap">
+          <canvas id="qr-canvas" width="136" height="136" aria-label="Client QR Code"></canvas>
+        </div>
+        <div>
+          <div class="muted" style="margin-bottom:6px" data-i18n="qr_desc">iPad 또는 브라우저에서 스캔해 바로 연결하세요.</div>
+          <div class="url-box">
+            <span id="client-url" class="url-text">—</span>
+            <button id="copy-url" type="button" style="padding:4px 9px;font-size:12px" data-i18n="btn_copy">복사</button>
+          </div>
+          <div class="row">
+            <label>
+              <span data-i18n="lbl_token">비밀번호 (토큰)</span>
+              <input id="token" type="password" autocomplete="current-password" placeholder="SLIMEDISPLAY_TOKEN">
+            </label>
+            <button id="save-token" type="button" class="primary" data-i18n="btn_save">적용</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="sec_stream">가상 디스플레이 · 스트리밍 (FHD 60Hz)</h2>
+      <div class="status-line">
+        <div>
+          <p id="stream-state" class="big">—</p>
+          <div id="stream-detail" class="muted">1920 × 1080 · 60 Hz</div>
+        </div>
+        <div class="row">
+          <button id="btn-start" class="primary" data-i18n="btn_start">스트림 준비 / 시작</button>
+          <button id="btn-stop" class="danger" disabled data-i18n="btn_stop">중지</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="vdd-warn" class="card" hidden>
+      <h2 data-i18n="sec_vdd_missing">Windows VDD 드라이버 필요</h2>
+      <div class="muted" data-i18n="vdd_hint">가상 디스플레이 드라이버(VDD)가 설치되어 있지 않습니다. 아래 링크에서 설치해 주세요.</div>
+      <div style="margin-top:8px">
+        <a href="https://github.com/VirtualDrivers/Virtual-Display-Driver/releases" target="_blank" rel="noopener noreferrer" style="color:var(--accent);font:12.5px var(--font-mono);word-break:break-all">https://github.com/VirtualDrivers/Virtual-Display-Driver/releases</a>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const QR = (() => {
+      const EC_L = [0, 7, 10, 15, 20, 26, 18];
+      const TOTAL_L = [0, 26, 44, 70, 100, 134, 172];
+      const BLOCKS_L = [0, 1, 1, 1, 1, 1, 2];
+      const ALIGN = [[], [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34]];
+      const EXP = new Uint8Array(512), LOG = new Uint8Array(256);
+      for (let i = 0, v = 1; i < 255; i++) { EXP[i] = v; EXP[i + 255] = v; LOG[v] = i; v = (v << 1) ^ (v & 128 ? 0x11d : 0); }
+      const mul = (a, b) => (a && b) ? EXP[LOG[a] + LOG[b]] : 0;
+      function rsGen(deg) {
+        let p = [1];
+        for (let i = 0; i < deg; i++) {
+          const next = new Array(p.length + 1).fill(0), g = EXP[i];
+          for (let j = 0; j < p.length; j++) { next[j] ^= p[j]; next[j + 1] ^= mul(p[j], g); }
+          p = next;
+        }
+        return p;
+      }
+      function rsEc(data, ecLen) {
+        const gen = rsGen(ecLen), res = new Uint8Array(data.length + ecLen);
+        res.set(data);
+        for (let i = 0; i < data.length; i++) {
+          const f = res[i]; if (!f) continue;
+          for (let j = 0; j < gen.length; j++) res[i + j] ^= mul(gen[j], f);
+        }
+        return res.slice(data.length);
+      }
+      function encodeBytes(text) {
+        const bytes = new TextEncoder().encode(text);
+        let ver = 1;
+        while (ver <= 6 && bytes.length + 2 > TOTAL_L[ver] - EC_L[ver] * BLOCKS_L[ver]) ver++;
+        if (ver > 6) throw new Error("URL too long");
+        const totalCw = TOTAL_L[ver], blocks = BLOCKS_L[ver], ecPerBlock = EC_L[ver], dataCw = totalCw - ecPerBlock * blocks;
+        const bits = [];
+        const push = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1); };
+        push(0b0100, 4); push(bytes.length, 8);
+        for (const b of bytes) push(b, 8);
+        push(0, Math.min(4, dataCw * 8 - bits.length));
+        while (bits.length % 8) bits.push(0);
+        const pad = [0xec, 0x11];
+        for (let i = 0; bits.length < dataCw * 8; i++) push(pad[i & 1], 8);
+        const data = new Uint8Array(dataCw);
+        for (let i = 0; i < dataCw; i++) { let v = 0; for (let b = 0; b < 8; b++) v = (v << 1) | bits[i * 8 + b]; data[i] = v; }
+        const blockLen = Math.floor(dataCw / blocks), extra = dataCw % blocks, dBlocks = [], eBlocks = [];
+        let off = 0;
+        for (let b = 0; b < blocks; b++) {
+          const len = blockLen + (b >= blocks - extra ? 1 : 0);
+          const slice = data.slice(off, off + len); off += len;
+          dBlocks.push(slice); eBlocks.push(rsEc(slice, ecPerBlock));
+        }
+        const stream = [], maxD = Math.max(...dBlocks.map((b) => b.length));
+        for (let i = 0; i < maxD; i++) for (const b of dBlocks) if (i < b.length) stream.push(b[i]);
+        for (let i = 0; i < ecPerBlock; i++) for (const b of eBlocks) stream.push(b[i]);
+        const size = ver * 4 + 17;
+        const m = Array.from({ length: size }, () => new Int8Array(size).fill(-1));
+        const res = Array.from({ length: size }, () => new Uint8Array(size));
+        const set = (r, c, v, lock = true) => { m[r][c] = v ? 1 : 0; if (lock) res[r][c] = 1; };
+        const finder = (r0, c0) => {
+          for (let r = -1; r <= 7; r++) for (let c = -1; c <= 7; c++) {
+            const rr = r0 + r, cc = c0 + c;
+            if (rr < 0 || cc < 0 || rr >= size || cc >= size) continue;
+            set(rr, cc, r >= 0 && r <= 6 && c >= 0 && c <= 6 && (r === 0 || r === 6 || c === 0 || c === 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4)));
+          }
+        };
+        finder(0, 0); finder(0, size - 7); finder(size - 7, 0);
+        for (let i = 8; i < size - 8; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+        set(size - 8, 8, 1);
+        for (const r of ALIGN[ver]) for (const c of ALIGN[ver]) {
+          if (res[r][c]) continue;
+          for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) set(r + dr, c + dc, Math.abs(dr) === 2 || Math.abs(dc) === 2 || (dr === 0 && dc === 0));
+        }
+        for (let i = 0; i < 9; i++) {
+          if (i !== 6) { res[8][i] = 1; res[i][8] = 1; }
+          if (i < 8) { res[8][size - 1 - i] = 1; res[size - 1 - i][8] = 1; }
+        }
+        const allBits = [];
+        for (const byte of stream) for (let b = 7; b >= 0; b--) allBits.push((byte >> b) & 1);
+        let idx = 0, dir = -1;
+        for (let c = size - 1; c > 0; c -= 2) {
+          if (c === 6) c--;
+          for (let r = dir < 0 ? size - 1 : 0; dir < 0 ? r >= 0 : r < size; r += dir) {
+            for (const cc of [c, c - 1]) if (!res[r][cc]) m[r][cc] = (idx < allBits.length ? allBits[idx++] : 0) ^ ((r + cc) % 2 === 0 ? 1 : 0);
+          }
+          dir = -dir;
+        }
+        const fmt = 0x77c4;
+        for (let i = 0; i < 15; i++) {
+          const bit = (fmt >> (14 - i)) & 1;
+          if (i < 6) set(8, i, bit); else if (i < 8) set(8, i + 1, bit); else set(8, size - 15 + i, bit);
+          if (i < 8) set(size - 1 - i, 8, bit); else if (i === 8) set(7, 8, bit); else set(14 - i, 8, bit);
+        }
+        return m;
+      }
+      return {
+        draw(canvas, text) {
+          const ctx = canvas.getContext("2d");
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          try {
+            const matrix = encodeBytes(text), n = matrix.length;
+            const scale = Math.floor(canvas.width / n);
+            const offset = Math.floor((canvas.width - scale * n) / 2);
+            ctx.fillStyle = "#111111";
+            for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (matrix[r][c] === 1) ctx.fillRect(offset + c * scale, offset + r * scale, scale, scale);
+          } catch {}
+        },
+      };
+    })();
+
+    const I18N = {
+      ko: {
+        nav_detailed: "상세 모드",
+        sec_connect: "QR 코드로 클라이언트 연결",
+        qr_desc: "iPad 또는 브라우저에서 스캔해 바로 연결하세요.",
+        btn_copy: "복사",
+        lbl_token: "비밀번호 (토큰)",
+        btn_save: "적용",
+        sec_stream: "가상 디스플레이 · 스트리밍 (FHD 60Hz)",
+        btn_start: "스트림 준비 / 시작",
+        btn_stop: "중지",
+        sec_vdd_missing: "Windows VDD 드라이버 필요",
+        vdd_hint: "가상 디스플레이 드라이버(VDD)가 설치되어 있지 않습니다. 아래 링크에서 설치해 주세요.",
+        ready_idle: "대기 중",
+        ready_display: "디스플레이 준비됨",
+        streaming: "스트리밍 중",
+      },
+      en: {
+        nav_detailed: "DETAILED",
+        sec_connect: "Client QR Access",
+        qr_desc: "Scan on your iPad or browser to connect.",
+        btn_copy: "Copy",
+        lbl_token: "Password (Token)",
+        btn_save: "Apply",
+        sec_stream: "Virtual Display · Stream (FHD 60Hz)",
+        btn_start: "Start Stream",
+        btn_stop: "Stop",
+        sec_vdd_missing: "Windows VDD Required",
+        vdd_hint: "Virtual Display Driver (VDD) is not installed. Download and install it below:",
+        ready_idle: "Idle",
+        ready_display: "Display Ready",
+        streaming: "Streaming",
+      },
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const tokenInput = $("token");
+    tokenInput.value = localStorage.getItem("slimedisplay-token") || "";
+    let currentLang = localStorage.getItem("slimedisplay-lang") || "ko";
+    let currentTheme = localStorage.getItem("slimedisplay-theme") || "dark";
+    let lastDevice = null, lastDisplay = null;
+
+    function t(key) { return I18N[currentLang][key] ?? key; }
+
+    function applyTheme(theme) {
+      currentTheme = theme === "light" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", currentTheme);
+      localStorage.setItem("slimedisplay-theme", currentTheme);
+      $("theme-dark").classList.toggle("active", currentTheme === "dark");
+      $("theme-light").classList.toggle("active", currentTheme === "light");
+    }
+
+    function applyLang(lang) {
+      currentLang = lang === "en" ? "en" : "ko";
+      document.documentElement.lang = currentLang;
+      localStorage.setItem("slimedisplay-lang", currentLang);
+      $("lang-ko").classList.toggle("active", currentLang === "ko");
+      $("lang-en").classList.toggle("active", currentLang === "en");
+      document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
+      if (lastDisplay) renderDisplay(lastDisplay);
+    }
+
+    function setNotice(msg, isError = false) {
+      $("notice").textContent = msg;
+      $("notice").classList.toggle("error", isError);
+    }
+
+    async function request(path, { auth = false, ...options } = {}) {
+      const headers = new Headers(options.headers || {});
+      if (options.body) headers.set("Content-Type", "application/json");
+      if (auth) {
+        const token = tokenInput.value.trim();
+        if (!token) throw new Error(currentLang === "ko" ? "비밀번호(토큰)를 입력하세요." : "Enter password (token).");
+        headers.set("Authorization", `Bearer ${token}`);
+      }
+      const res = await fetch(path, { ...options, headers });
+      if (!res.ok) {
+        let detail = `${res.status}`;
+        try { const body = await res.json(); if (body.error) detail = body.error; } catch {}
+        throw new Error(detail);
+      }
+      return res.status === 204 ? null : res.json();
+    }
+
+    function updateQr(device) {
+      const base = device?.lan_ip ? `${location.protocol}//${device.lan_ip}:${device.http_port}` : location.origin;
+      const token = tokenInput.value.trim();
+      const url = token ? `${base}/client/?token=${encodeURIComponent(token)}` : `${base}/client/`;
+      $("client-url").textContent = `${base}/client/`;
+      QR.draw($("qr-canvas"), url);
+    }
+
+    function renderDisplay(display) {
+      lastDisplay = display;
+      const streaming = ["Capturing", "Encoding"].includes(display.state);
+      const hasDisplay = Boolean(display.info);
+      $("stream-state").textContent = streaming ? t("streaming") : hasDisplay ? t("ready_display") : t("ready_idle");
+      $("stream-detail").textContent = display.info
+        ? `${display.info.width} × ${display.info.height} · ${display.info.refresh_rate} Hz`
+        : "1920 × 1080 · 60 Hz";
+      $("btn-start").disabled = streaming;
+      $("btn-stop").disabled = !hasDisplay && !streaming;
+    }
+
+    async function refresh() {
+      try {
+        const [device, display, vdd] = await Promise.all([
+          request("/api/device"),
+          request("/api/display"),
+          request("/api/vdd"),
+        ]);
+        lastDevice = device;
+        $("health-dot").classList.add("online");
+        updateQr(device);
+        renderDisplay(display);
+        $("vdd-warn").hidden = !(vdd && vdd.supported && !vdd.error && (!vdd.installed || !vdd.device));
+      } catch (err) {
+        $("health-dot").classList.remove("online");
+        setNotice(err.message, true);
+      }
+    }
+
+    $("btn-start").onclick = async () => {
+      setNotice("");
+      try {
+        const display = await request("/api/display");
+        if (!display.info) {
+          await request("/api/display", {
+            method: "POST",
+            auth: true,
+            body: JSON.stringify({ width: 1920, height: 1080, fps: 60 }),
+          });
+        }
+        const updated = await request("/api/display");
+        if (updated.state === "DisplayReady") {
+          await request("/api/stream/start", { method: "POST", auth: true });
+        }
+        await refresh();
+      } catch (err) {
+        setNotice(err.message, true);
+      }
+    };
+
+    $("btn-stop").onclick = async () => {
+      setNotice("");
+      try {
+        const display = await request("/api/display");
+        if (["Capturing", "Encoding"].includes(display.state)) {
+          await request("/api/stream/stop", { method: "POST", auth: true });
+        }
+        if (display.info) {
+          await request("/api/display", { method: "DELETE", auth: true });
+        }
+        await refresh();
+      } catch (err) {
+        setNotice(err.message, true);
+      }
+    };
+
+    $("save-token").onclick = () => {
+      localStorage.setItem("slimedisplay-token", tokenInput.value.trim());
+      updateQr(lastDevice);
+      setNotice(currentLang === "ko" ? "비밀번호가 적용되었습니다." : "Password applied.");
+    };
+
+    $("copy-url").onclick = async () => {
+      try {
+        await navigator.clipboard.writeText($("client-url").textContent);
+        setNotice(currentLang === "ko" ? "주소가 복사되었습니다." : "URL copied.");
+      } catch {}
+    };
+
+    $("theme-dark").onclick = () => applyTheme("dark");
+    $("theme-light").onclick = () => applyTheme("light");
+    $("lang-ko").onclick = () => applyLang("ko");
+    $("lang-en").onclick = () => applyLang("en");
+
+    applyTheme(currentTheme);
+    applyLang(currentLang);
+    updateQr(null);
+    refresh();
+    setInterval(refresh, 5000);
+  </script>
+</body>
+</html>

@@ -217,7 +217,8 @@ HRESULT ConfigureTransform(
             value.vt = VT_UI4;
             value.ulVal = 0;
             codecApi->SetValue(&kBFrameCountCodecProperty, &value);
-            value.ulVal = 100;
+            // 0 optimizes for encoding speed / low latency (100 favors quality).
+            value.ulVal = 0;
             codecApi->SetValue(&kQualityVsSpeedCodecProperty, &value);
             value.ulVal = eAVEncCommonRateControlMode_LowDelayVBR;
             codecApi->SetValue(&kRateControlModeCodecProperty, &value);
@@ -947,7 +948,13 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
             }
 
             if (SUCCEEDED(hr) && !receivedEvent && !haveFrame) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                std::unique_lock<std::mutex> lock(mutex_);
+                condition_.wait_for(
+                    lock,
+                    std::chrono::milliseconds(1),
+                    [this, needInput] {
+                        return !running_ || (needInput && !frames_.empty());
+                    });
             }
         }
     } else {

@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SlimeDisplay</title>
+  <style>
+    :root, [data-theme="dark"] {
+      --bg: #131513;
+      --surface: #191c19;
+      --inset: #0e100e;
+      --line: #2d322d;
+      --fg: #e2e6df;
+      --muted: #848c82;
+      --accent: #d99b26;
+      --accent-fg: #131513;
+      --danger: #d95b5b;
+      --danger-bg: #261616;
+      --danger-line: #572b2b;
+      --btn-bg: #232823;
+      --btn-line: #3a413a;
+      --radius: 2px;
+      --font-body: "JetBrains Mono", Consolas, ui-monospace, monospace;
+      --font-mono: "JetBrains Mono", Consolas, ui-monospace, monospace;
+    }
+
+    [data-theme="light"] {
+      --bg: #f6f3ec;
+      --surface: #fdfcf8;
+      --inset: #f1ede4;
+      --line: #e4dfd3;
+      --fg: #2c2925;
+      --muted: #7a746b;
+      --accent: #2d6a4f;
+      --accent-fg: #ffffff;
+      --danger: #b43c3c;
+      --danger-bg: #fdf2f2;
+      --danger-line: #e7c0c0;
+      --btn-bg: #ffffff;
+      --btn-line: #d9d3c5;
+      --radius: 10px;
+      --font-body: "Pretendard", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font: 14px/1.45 var(--font-body);
+      transition: background-color .15s ease, color .15s ease;
+    }
+    button, input { font: inherit; }
+
+    main { max-width: 1180px; margin: 0 auto; padding: 16px; display: grid; gap: 12px; }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--surface);
+      padding: 10px 14px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+    .led { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    .led.connected { background: var(--accent); }
+    .header-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    .seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+    .seg button {
+      border: 0;
+      border-radius: 0;
+      padding: 5px 9px;
+      font-size: 11.5px;
+      background: var(--inset);
+      color: var(--muted);
+    }
+    .seg button.active { background: var(--accent); color: var(--accent-fg); font-weight: 700; }
+
+    .nav-link {
+      padding: 5px 10px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--inset);
+      color: var(--muted);
+      font: 11.5px var(--font-mono);
+      text-decoration: none;
+    }
+    .nav-link:hover { border-color: var(--accent); color: var(--fg); }
+
+    .connect-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--surface);
+      padding: 12px 14px;
+    }
+    .connect-bar input {
+      flex: 1;
+      min-width: 180px;
+      background: var(--inset);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      color: var(--fg);
+      padding: 8px 11px;
+      font: 13px var(--font-mono);
+    }
+    .connect-bar input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+
+    button {
+      background: var(--btn-bg);
+      border: 1px solid var(--btn-line);
+      border-radius: var(--radius);
+      color: var(--fg);
+      padding: 8px 14px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button:disabled { opacity: 0.42; cursor: not-allowed; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 700; }
+    button.danger { background: var(--danger-bg); border-color: var(--danger-line); color: var(--danger); }
+
+    .badge { font: 12px var(--font-mono); color: var(--muted); }
+    .badge.error { color: var(--danger); }
+
+    .viewer {
+      position: relative;
+      display: grid;
+      place-items: center;
+      min-height: calc(100vh - 200px);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: #090b09;
+      overflow: hidden;
+    }
+    .viewer-top {
+      position: absolute;
+      z-index: 2;
+      top: 12px;
+      right: 12px;
+    }
+    .viewer:fullscreen, .viewer:-webkit-full-screen { width: 100vw; height: 100vh; border: 0; border-radius: 0; }
+    #video { width: 100%; height: 100%; max-height: calc(100vh - 200px); object-fit: contain; }
+    .viewer:fullscreen #video, .viewer:-webkit-full-screen #video { max-height: 100vh; }
+    #placeholder { position: absolute; color: #848c82; font-size: 13.5px; text-align: center; padding: 0 16px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand">
+        <span id="status-led" class="led"></span>
+        <span>SLIMEDISPLAY</span>
+        <span id="status-text" class="badge">—</span>
+      </div>
+      <div class="header-right">
+        <a class="nav-link" href="/client/detailed/" data-i18n="nav_detailed">DETAILED</a>
+        <div class="seg" role="group" aria-label="Theme">
+          <button id="theme-dark" type="button">DARK</button>
+          <button id="theme-light" type="button">LIGHT</button>
+        </div>
+        <div class="seg" role="group" aria-label="Language">
+          <button id="lang-ko" type="button">KR</button>
+          <button id="lang-en" type="button">ENG</button>
+        </div>
+      </div>
+    </header>
+
+    <section class="connect-bar">
+      <input id="token" type="password" autocomplete="off" data-i18n-placeholder="ph_token" placeholder="비밀번호 (토큰) 입력">
+      <button id="connect" class="primary" data-i18n="btn_connect">연결 (FHD 60Hz)</button>
+      <button id="disconnect" class="danger" disabled data-i18n="btn_disconnect">연결 해제</button>
+      <span class="badge">1920×1080 · 60Hz</span>
+    </section>
+
+    <section id="viewer" class="viewer">
+      <div class="viewer-top">
+        <button id="fullscreen" type="button" data-i18n="btn_fullscreen">전체 화면</button>
+      </div>
+      <video id="video" autoplay muted playsinline></video>
+      <div id="placeholder" data-i18n="placeholder_wait">비밀번호를 입력하고 연결을 누르세요.</div>
+    </section>
+  </main>
+
+  <script>
+    const I18N = {
+      ko: {
+        nav_detailed: "상세 모드",
+        ph_token: "비밀번호 (토큰) 입력",
+        btn_connect: "연결 (FHD 60Hz)",
+        btn_disconnect: "연결 해제",
+        btn_fullscreen: "전체 화면",
+        btn_fullscreen_exit: "전체 화면 종료",
+        placeholder_wait: "비밀번호를 입력하고 연결을 누르세요.",
+        placeholder_preparing: "가상 디스플레이 및 스트림 준비 중…",
+        placeholder_frames: "영상 프레임을 기다리는 중…",
+        status_idle: "대기 중",
+        status_connecting: "연결 중…",
+        status_connected: "연결됨",
+        status_need_token: "비밀번호를 입력하세요",
+      },
+      en: {
+        nav_detailed: "DETAILED",
+        ph_token: "Enter password (token)",
+        btn_connect: "Connect (FHD 60Hz)",
+        btn_disconnect: "Disconnect",
+        btn_fullscreen: "Fullscreen",
+        btn_fullscreen_exit: "Exit Fullscreen",
+        placeholder_wait: "Enter your password and click Connect.",
+        placeholder_preparing: "Preparing virtual display & stream…",
+        placeholder_frames: "Waiting for video frames…",
+        status_idle: "Ready",
+        status_connecting: "Connecting…",
+        status_connected: "Connected",
+        status_need_token: "Password required",
+      },
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const params = new URLSearchParams(location.search);
+    const urlToken = params.get("token");
+    $("token").value = urlToken || localStorage.getItem("slimedisplay-test-token") || "";
+    if (urlToken) localStorage.setItem("slimedisplay-test-token", urlToken);
+
+    let currentLang = localStorage.getItem("slimedisplay-lang") || "ko";
+    let currentTheme = localStorage.getItem("slimedisplay-theme") || "dark";
+    let socket = null;
+    let peer = null;
+    let sessionId = null;
+
+    function t(key) { return I18N[currentLang][key] ?? key; }
+
+    function applyTheme(theme) {
+      currentTheme = theme === "light" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", currentTheme);
+      localStorage.setItem("slimedisplay-theme", currentTheme);
+      $("theme-dark").classList.toggle("active", currentTheme === "dark");
+      $("theme-light").classList.toggle("active", currentTheme === "light");
+    }
+
+    function applyLang(lang) {
+      currentLang = lang === "en" ? "en" : "ko";
+      document.documentElement.lang = currentLang;
+      localStorage.setItem("slimedisplay-lang", currentLang);
+      $("lang-ko").classList.toggle("active", currentLang === "ko");
+      $("lang-en").classList.toggle("active", currentLang === "en");
+      document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
+      document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
+      updateFullscreenButton();
+      if (!peer) setStatus(t("status_idle"));
+    }
+
+    function setStatus(text, { connected = false, error = false } = {}) {
+      $("status-text").textContent = text;
+      $("status-text").classList.toggle("error", error);
+      $("status-led").classList.toggle("connected", connected);
+    }
+
+    async function api(path, { auth = false, ...options } = {}) {
+      const headers = new Headers(options.headers || {});
+      if (options.body) headers.set("Content-Type", "application/json");
+      if (auth) headers.set("Authorization", `Bearer ${$("token").value.trim()}`);
+      const res = await fetch(`${location.origin}${path}`, { ...options, headers });
+      if (!res.ok) {
+        let msg = `${res.status}`;
+        try { const b = await res.json(); if (b.error) msg = b.error; } catch {}
+        throw new Error(msg);
+      }
+      return res.status === 204 ? null : res.json();
+    }
+
+    function closeSession(sendClose = true) {
+      if (sendClose && socket?.readyState === WebSocket.OPEN && sessionId) {
+        socket.send(JSON.stringify({ type: "session-close", session_id: sessionId }));
+      }
+      peer?.close();
+      peer = null;
+      sessionId = null;
+      $("video").srcObject = null;
+      $("placeholder").hidden = false;
+      $("placeholder").textContent = t("placeholder_wait");
+      $("connect").disabled = false;
+      $("disconnect").disabled = true;
+      setStatus(t("status_idle"));
+    }
+
+    async function ensureDisplayAndStream() {
+      const display = await api("/api/display");
+      if (!display.info) {
+        await api("/api/display", {
+          method: "POST",
+          auth: true,
+          body: JSON.stringify({ width: 1920, height: 1080, fps: 60 }),
+        });
+      }
+      const updated = await api("/api/display");
+      if (updated.state === "DisplayReady") {
+        await api("/api/stream/start", { method: "POST", auth: true });
+      }
+    }
+
+    async function connectOneClick() {
+      const token = $("token").value.trim();
+      if (!token) {
+        setStatus(t("status_need_token"), { error: true });
+        return;
+      }
+      localStorage.setItem("slimedisplay-test-token", token);
+      closeSession(false);
+      $("connect").disabled = true;
+      $("placeholder").textContent = t("placeholder_preparing");
+      setStatus(t("status_connecting"));
+
+      try {
+        await api("/api/health");
+        await ensureDisplayAndStream();
+      } catch (err) {
+        $("connect").disabled = false;
+        $("placeholder").textContent = t("placeholder_wait");
+        setStatus(err.message, { error: true });
+        return;
+      }
+
+      const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+      socket = new WebSocket(`${wsProto}//${location.host}/ws/signaling?token=${encodeURIComponent(token)}`);
+
+      socket.onopen = () => socket.send(JSON.stringify({ type: "session-create" }));
+      socket.onerror = () => setStatus("WebSocket Error", { error: true });
+      socket.onclose = () => { if (peer || sessionId) closeSession(false); };
+      socket.onmessage = async (event) => {
+        const msg = JSON.parse(event.data);
+        if (msg.type === "error") {
+          setStatus(msg.message, { error: true });
+          return;
+        }
+        if (msg.type === "session-create") {
+          sessionId = msg.session_id;
+          $("disconnect").disabled = false;
+          await createOffer();
+          return;
+        }
+        if (msg.type === "answer") {
+          await peer.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+        }
+      };
+    }
+
+    async function createOffer() {
+      peer = new RTCPeerConnection();
+      peer.ontrack = (event) => {
+        if ("jitterBufferTarget" in event.receiver) {
+          try { event.receiver.jitterBufferTarget = 0; } catch {}
+        }
+        $("video").srcObject = event.streams[0] || new MediaStream(event.track ? [event.track] : []);
+        $("placeholder").hidden = false;
+        $("placeholder").textContent = t("placeholder_frames");
+      };
+      $("video").onloadeddata = () => { $("placeholder").hidden = true; };
+      peer.onicecandidate = (event) => {
+        if (!event.candidate || !sessionId) return;
+        const c = event.candidate.toJSON();
+        socket?.send(JSON.stringify({
+          type: "ice-candidate",
+          session_id: sessionId,
+          candidate: c.candidate,
+          sdp_mid: c.sdpMid,
+          sdp_mline_index: c.sdpMLineIndex,
+        }));
+      };
+      peer.onconnectionstatechange = () => {
+        const s = peer.connectionState;
+        if (s === "connected") setStatus(t("status_connected"), { connected: true });
+        if (s === "failed" || s === "disconnected") setStatus(s, { error: true });
+      };
+      peer.addTransceiver("video", { direction: "recvonly" });
+      const offer = await peer.createOffer();
+      await peer.setLocalDescription(offer);
+      socket.send(JSON.stringify({ type: "offer", session_id: sessionId, sdp: peer.localDescription.sdp }));
+    }
+
+    function fullscreenEl() { return document.fullscreenElement || document.webkitFullscreenElement || null; }
+    async function toggleFullscreen() {
+      if (fullscreenEl()) {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (document.webkitExitFullscreen) await document.webkitExitFullscreen();
+      } else {
+        if ($("viewer").requestFullscreen) await $("viewer").requestFullscreen();
+        else if ($("viewer").webkitRequestFullscreen) await $("viewer").webkitRequestFullscreen();
+      }
+    }
+    function updateFullscreenButton() {
+      $("fullscreen").textContent = fullscreenEl() ? t("btn_fullscreen_exit") : t("btn_fullscreen");
+    }
+
+    $("connect").onclick = connectOneClick;
+    $("disconnect").onclick = () => { closeSession(true); socket?.close(); socket = null; };
+    $("fullscreen").onclick = toggleFullscreen;
+    $("video").ondblclick = toggleFullscreen;
+    document.addEventListener("fullscreenchange", updateFullscreenButton);
+    document.addEventListener("webkitfullscreenchange", updateFullscreenButton);
+
+    $("theme-dark").onclick = () => applyTheme("dark");
+    $("theme-light").onclick = () => applyTheme("light");
+    $("lang-ko").onclick = () => applyLang("ko");
+    $("lang-en").onclick = () => applyLang("en");
+
+    applyTheme(currentTheme);
+    applyLang(currentLang);
+  </script>
+</body>
+</html>

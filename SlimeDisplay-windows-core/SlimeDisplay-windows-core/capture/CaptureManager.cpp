@@ -270,13 +270,14 @@ HRESULT CaptureDxgiFrame(
     DxgiCaptureResources& resources,
     uint32_t width,
     uint32_t height,
+    UINT timeoutMilliseconds,
     std::vector<uint8_t>& pixels,
     bool& isNv12)
 {
     DXGI_OUTDUPL_FRAME_INFO frameInfo{};
     ComPtr<IDXGIResource> desktopResource;
     HRESULT hr = resources.duplication->AcquireNextFrame(
-        0,
+        timeoutMilliseconds,
         &frameInfo,
         &desktopResource);
     if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
@@ -593,6 +594,8 @@ void CaptureManager::run(
     const auto startTime = std::chrono::steady_clock::now();
     const auto frameInterval = std::chrono::nanoseconds(
         1000000000ULL / fps);
+    const UINT acquireTimeoutMilliseconds =
+        static_cast<UINT>((std::max)(1u, 1000u / fps));
     auto nextFrame = startTime;
     auto previousCaptureTimestamp100ns = int64_t{0};
     bool hasPreviousCaptureTimestamp = false;
@@ -604,10 +607,14 @@ void CaptureManager::run(
             : std::chrono::steady_clock::time_point{};
         bool isNv12 = false;
         if (useDxgi) {
-            const HRESULT result =
-                CaptureDxgiFrame(dxgi, width, height, pixels, isNv12);
+            const HRESULT result = CaptureDxgiFrame(
+                dxgi,
+                width,
+                height,
+                acquireTimeoutMilliseconds,
+                pixels,
+                isNv12);
             if (result == S_FALSE) {
-                std::this_thread::sleep_for(frameInterval);
                 continue;
             }
             if (FAILED(result)) {

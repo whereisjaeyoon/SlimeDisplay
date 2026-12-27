@@ -21,8 +21,16 @@ use crate::{
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(index))
+        .route("/detailed", get(detailed_index))
         .route("/client", get(|| async { Redirect::permanent("/client/") }))
         .route("/client/", get(client_index))
+        .route(
+            "/client/detailed",
+            get(|| async { Redirect::permanent("/client/detailed/") }),
+        )
+        .route("/client/detailed/", get(client_detailed_index))
+        .route("/client/detailed/app.js", get(client_js))
+        .route("/client/detailed/styles.css", get(client_css))
         .route("/client/app.js", get(client_js))
         .route("/client/styles.css", get(client_css))
         .route("/api/health", get(health))
@@ -43,10 +51,18 @@ pub fn routes() -> Router<AppState> {
 }
 
 async fn index() -> Html<&'static str> {
+    Html(include_str!("../../frontend/simple.html"))
+}
+
+async fn detailed_index() -> Html<&'static str> {
     Html(include_str!("../../frontend/test.html"))
 }
 
 async fn client_index() -> Html<&'static str> {
+    Html(include_str!("../../../SlimeDisplay-client/web-test/simple.html"))
+}
+
+async fn client_detailed_index() -> Html<&'static str> {
     Html(include_str!("../../../SlimeDisplay-client/web-test/index.html"))
 }
 
