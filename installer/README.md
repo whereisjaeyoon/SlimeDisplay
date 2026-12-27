@@ -57,19 +57,30 @@ SlimeDisplay-windows-x64/
 
 ---
 
-## 4. 인스톨러(2단계)에 포함할 자동화 항목 (Windows)
+## 4. 인스톨러 빌드 방법
 
-Inno Setup 또는 WiX Toolset으로 인스톨러를 구성할 때 다음 작업을 순서대로 처리하도록 설계합니다.
+### Windows (`installer/windows/`)
+- [SlimeDisplay.iss](file:///c:/Users/roh51/Desktop/projects/SlimeDisplay/installer/windows/SlimeDisplay.iss): Inno Setup 6 스크립트 (`SlimeDisplay-windows-x64-setup.exe` 생성)
+  - `slime-display-starter.exe` (UAC 관리자 권한 + 앱 아이콘 포함), `slime-display-server.exe`, `SlimeDisplay-windows-core.dll`, `vdd_settings.xml` 설치
+  - TCP `8080` 방화벽 인바운드 규칙 추가 및 제거 시 삭제
+  - VC++ Redistributable (x64) 미설치 시 다운로드 안내
+- [build-installer.ps1](file:///c:/Users/roh51/Desktop/projects/SlimeDisplay/installer/windows/build-installer.ps1): Release 빌드 + Portable ZIP(`dist/installer/SlimeDisplay-windows-x64.zip`) + Inno Setup 설치 파일(`dist/installer/SlimeDisplay-windows-x64-setup.exe`) 생성
 
-1. `slime-display-server.exe` 및 `SlimeDisplay-windows-core.dll` 설치
-2. VC++ Redistributable (x64) 미설치 시 자동 설치
-3. Virtual Display Driver (VDD) 설치 및 기본 `vdd_settings.xml` 배치
-4. Windows 방화벽 인바운드 규칙 추가 (TCP `8080`)
-5. **관리자 권한으로 실행** 옵션이 켜진 바로가기 생성 (웹 콘솔에서 VDD 제어 가능하도록)
+```powershell
+.\installer\windows\build-installer.ps1
+```
+
+### macOS (`installer/macos/`)
+- [build-dmg.sh](file:///c:/Users/roh51/Desktop/projects/SlimeDisplay/installer/macos/build-dmg.sh) & [Info.plist](file:///c:/Users/roh51/Desktop/projects/SlimeDisplay/installer/macos/Info.plist): `SlimeDisplay_mac_core.framework` + `slime-display-server` + `slime-display-starter`를 `SlimeDisplay.app`으로 번들링해 `dist/installer/SlimeDisplay-macos.dmg` 및 `.tar.gz` 생성
+
+```bash
+chmod +x installer/macos/build-dmg.sh
+./installer/macos/build-dmg.sh
+```
 
 ---
 
-## 5. GUI 런처 — Windows / macOS (추후 구현 예정)
+## 5. GUI 런처 — Windows / macOS (구현 완료)
 
 터미널에서 환경 변수를 직접 입력하지 않고 바로 서버를 실행할 수 있는 간단한 크로스플랫폼 실행기(Launcher)를 추가할 예정입니다.
 
