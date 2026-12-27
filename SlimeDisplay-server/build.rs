@@ -46,6 +46,8 @@ fn link_native() {
                 println!("cargo:rustc-link-search=framework={dir}");
                 println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
             }
+            println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path");
+            println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
             println!("cargo:rustc-link-lib=framework={framework_name}");
             for framework in [
                 "Foundation",

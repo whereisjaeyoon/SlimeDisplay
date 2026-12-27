@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -166,6 +167,27 @@ impl StarterApp {
 
     fn stop_server(&mut self) {
         if let Some(mut child) = self.child.take() {
+            #[cfg(unix)]
+            {
+                let _ = Command::new("/bin/kill")
+                    .args(["-INT", &child.id().to_string()])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < deadline {
+                    match child.try_wait() {
+                        Ok(Some(_)) => {
+                            self.status_text = "Stopped".to_owned();
+                            self.is_error = false;
+                            return;
+                        }
+                        Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                        Err(_) => break,
+                    }
+                }
+            }
             let _ = child.kill();
             let _ = child.wait();
             self.status_text = "Stopped".to_owned();
@@ -188,6 +210,9 @@ impl StarterApp {
 impl eframe::App for StarterApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let running = self.is_running();
+        if running {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(BG).inner_margin(16.0))
@@ -349,6 +374,13 @@ fn resolve_server_binary() -> PathBuf {
             let sibling = dir.join(exe_name);
             if sibling.exists() {
                 return sibling;
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(bundle_parent) = dir.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+                let beside_bundle = bundle_parent.join(exe_name);
+                if beside_bundle.exists() {
+                    return beside_bundle;
+                }
             }
         }
     }
