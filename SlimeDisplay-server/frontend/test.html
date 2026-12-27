@@ -1,188 +1,676 @@
 <!doctype html>
-<html lang="ko">
+<html lang="ko" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
   <title>SlimeDisplay Console</title>
   <style>
-    :root {
-      font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      color: #e8edf5;
-      background: #0c111a;
-      font-synthesis: none;
+    :root, [data-theme="dark"] {
+      --bg: #131513;
+      --surface: #191c19;
+      --inset: #0e100e;
+      --line: #2d322d;
+      --fg: #e2e6df;
+      --muted: #848c82;
+      --accent: #d99b26;
+      --accent-fg: #131513;
+      --danger: #d95b5b;
+      --danger-bg: #261616;
+      --danger-line: #572b2b;
+      --btn-bg: #232823;
+      --btn-line: #3a413a;
+      --radius: 2px;
+      --font-body: "JetBrains Mono", Consolas, ui-monospace, monospace;
+      --font-mono: "JetBrains Mono", Consolas, ui-monospace, monospace;
     }
+
+    [data-theme="light"] {
+      --bg: #f6f3ec;
+      --surface: #fdfcf8;
+      --inset: #f1ede4;
+      --line: #e4dfd3;
+      --fg: #2c2925;
+      --muted: #7a746b;
+      --accent: #2d6a4f;
+      --accent-fg: #ffffff;
+      --danger: #b43c3c;
+      --danger-bg: #fdf2f2;
+      --danger-line: #e7c0c0;
+      --btn-bg: #ffffff;
+      --btn-line: #d9d3c5;
+      --radius: 10px;
+      --font-body: "Pretendard", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
     * { box-sizing: border-box; }
-    body { margin: 0; min-width: 320px; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font: 13.5px/1.5 var(--font-body);
+      transition: background-color .15s ease, color .15s ease;
+    }
     button, input, select { font: inherit; }
-    button {
-      padding: 9px 14px;
-      color: #f5f7fb;
-      background: #26364d;
-      border: 1px solid #3b506c;
-      border-radius: 7px;
-      cursor: pointer;
-    }
-    button:hover:not(:disabled) { background: #324967; }
-    button:disabled { opacity: .45; cursor: not-allowed; }
-    button.primary { background: #176b55; border-color: #248b6d; }
-    button.danger { background: #762f39; border-color: #9c414d; }
-    input, select {
-      width: 100%;
-      padding: 9px 10px;
-      color: #f5f7fb;
-      background: #101925;
-      border: 1px solid #344256;
-      border-radius: 7px;
-    }
-    label { display: grid; gap: 5px; color: #9eacbf; font-size: 13px; }
+    .frame { max-width: 1140px; margin: 0 auto; padding: 22px 20px 40px; display: grid; gap: 14px; }
+
     header {
       display: flex;
-      align-items: center;
       justify-content: space-between;
-      gap: 16px;
-      padding: 20px max(20px, calc((100% - 1120px) / 2));
-      border-bottom: 1px solid #202b3b;
-      background: #111925;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--surface);
+      padding: 12px 16px;
     }
-    h1 { margin: 0; font-size: 20px; }
-    h2 { margin: 0 0 16px; font-size: 16px; }
-    main { display: grid; gap: 16px; max-width: 1120px; margin: 0 auto; padding: 22px 20px 36px; }
-    .topline, .actions, .token-row, .session-heading { display: flex; align-items: center; gap: 10px; }
-    .topline { justify-content: space-between; }
-    .connection { display: flex; align-items: center; gap: 8px; color: #9eacbf; font-size: 13px; }
-    .dot { width: 9px; height: 9px; border-radius: 50%; background: #d29d3d; }
-    .dot.online { background: #35c48b; }
-    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-    .card { padding: 18px; border: 1px solid #253247; border-radius: 11px; background: #121b28; }
-    .device-name { margin: 0 0 4px; font-size: 18px; }
-    .muted, .empty { color: #92a0b3; }
-    .muted { font-size: 13px; }
-    .facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 20px; }
-    .fact-label { color: #8290a4; font-size: 12px; }
-    .fact-value { overflow-wrap: anywhere; font-weight: 550; }
-    .token-row { margin-top: 16px; }
-    .token-row input { flex: 1; }
-    .form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-    .actions { flex-wrap: wrap; margin-top: 16px; }
-    .session-heading { justify-content: space-between; }
-    .session-list { display: grid; gap: 8px; margin-top: 14px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: 0.02em; }
+    .led { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+    .led.online { background: var(--accent); }
+    .header-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 10px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--inset);
+      font: 12px var(--font-mono);
+      color: var(--muted);
+    }
+
+    .seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+    .seg button {
+      border: 0;
+      border-radius: 0;
+      padding: 5px 10px;
+      font-size: 11.5px;
+      background: var(--inset);
+      color: var(--muted);
+    }
+    .seg button.active { background: var(--accent); color: var(--accent-fg); font-weight: 700; }
+
+    .notice {
+      min-height: 22px;
+      font: 12.5px var(--font-mono);
+      color: var(--muted);
+      padding: 0 2px;
+    }
+    .notice.error { color: var(--danger); }
+
+    .grid { display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; }
+    .stack { display: grid; gap: 14px; align-content: start; }
+    .card {
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--surface);
+      padding: 16px;
+    }
+    .card[hidden] { display: none; }
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      border-bottom: 1px solid var(--line);
+      padding-bottom: 9px;
+      margin-bottom: 14px;
+    }
+    .card-title { font: 700 11.5px var(--font-mono); color: var(--accent); letter-spacing: 0.06em; text-transform: uppercase; }
+    .meta { font: 12px var(--font-mono); color: var(--muted); }
+    .big { margin: 0 0 4px; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+
+    .fields-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+    label { display: grid; gap: 5px; font-size: 11.5px; color: var(--muted); }
+    input, select {
+      width: 100%;
+      background: var(--inset);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      color: var(--fg);
+      padding: 8px 10px;
+      font: 13px var(--font-mono);
+    }
+    input:focus, select:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+
+    .btns { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 14px; }
+    button {
+      background: var(--btn-bg);
+      border: 1px solid var(--btn-line);
+      border-radius: var(--radius);
+      color: var(--fg);
+      padding: 7px 12px;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button:disabled { opacity: 0.42; cursor: not-allowed; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 700; }
+    button.danger { background: var(--danger-bg); border-color: var(--danger-line); color: var(--danger); }
+
+    .qr-layout { display: grid; grid-template-columns: 136px 1fr; gap: 16px; align-items: center; }
+    .qr-wrap {
+      width: 136px;
+      height: 136px;
+      padding: 8px;
+      background: #ffffff;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      display: grid;
+      place-items: center;
+    }
+    #qr-canvas { width: 118px; height: 118px; image-rendering: pixelated; }
+
+    .url-stack { display: grid; gap: 8px; min-width: 0; }
+    .url-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--inset);
+      font: 12px var(--font-mono);
+      min-width: 0;
+    }
+    .url-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .token-row { display: flex; gap: 8px; align-items: flex-end; margin-top: 12px; }
+    .token-row label { flex: 1; }
+
+    .kv-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 12px; }
+    .kv-label { font-size: 11px; color: var(--muted); }
+    .kv-val { font: 12.5px var(--font-mono); overflow-wrap: anywhere; }
+
+    .session-list { display: grid; gap: 7px; }
     .session {
       display: flex;
       justify-content: space-between;
-      gap: 12px;
-      padding: 11px 12px;
-      background: #0e1621;
-      border: 1px solid #202c3c;
-      border-radius: 7px;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--inset);
+      font: 12px var(--font-mono);
     }
-    .session-id { overflow: hidden; font-family: ui-monospace, SFMono-Regular, monospace; text-overflow: ellipsis; white-space: nowrap; }
-    .badge { flex: none; padding: 2px 8px; color: #b7c8df; background: #23344b; border-radius: 20px; font-size: 12px; }
-    #notice { min-height: 23px; color: #a9bad0; font-size: 13px; }
-    #notice.error { color: #ff9a9a; }
-    #log {
-      max-height: 180px;
+
+    pre#log {
       margin: 0;
       padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--inset);
+      color: var(--muted);
+      font: 12px/1.55 var(--font-mono);
+      height: 150px;
       overflow: auto;
-      border: 1px solid #202c3c;
-      border-radius: 7px;
-      background: #0e1621;
-      color: #9fb0c2;
-      font-size: 12px;
       white-space: pre-wrap;
     }
-    @media (max-width: 700px) {
-      header { align-items: flex-start; flex-direction: column; }
+
+    @media (max-width: 860px) {
       .grid { grid-template-columns: 1fr; }
+      .qr-layout { grid-template-columns: 1fr; }
     }
-    @media (max-width: 430px) {
-      .form-grid { grid-template-columns: 1fr; }
-      .token-row { align-items: stretch; flex-direction: column; }
-      .token-row button { width: 100%; }
+    @media (max-width: 500px) {
+      .fields-3, .kv-grid { grid-template-columns: 1fr; }
     }
   </style>
 </head>
 <body>
-  <header>
-    <h1>SlimeDisplay <span class="muted">/ 관리 콘솔</span></h1>
-    <div class="connection"><span id="health-dot" class="dot"></span><span id="health-label">서버 확인 중</span></div>
-  </header>
-  <main>
-    <div id="notice" role="status" aria-live="polite"></div>
+  <div class="frame">
+    <header>
+      <div class="brand">
+        <span id="health-dot" class="led"></span>
+        <span>SLIMEDISPLAY // CONSOLE</span>
+      </div>
+      <div class="header-right">
+        <div class="pill"><span id="health-label">CHECKING</span></div>
+        <div class="seg" role="group" aria-label="Theme">
+          <button id="theme-dark" type="button">DARK</button>
+          <button id="theme-light" type="button">LIGHT</button>
+        </div>
+        <div class="seg" role="group" aria-label="Language">
+          <button id="lang-ko" type="button">KR</button>
+          <button id="lang-en" type="button">ENG</button>
+        </div>
+      </div>
+    </header>
+
+    <div id="notice" class="notice" role="status" aria-live="polite"></div>
+
     <div class="grid">
-      <section class="card">
-        <h2>서버 정보</h2>
-        <p id="device-name" class="device-name">불러오는 중…</p>
-        <div class="muted">프로토콜 <span id="protocol-version">—</span> · 라이브러리 <span id="library-version">—</span></div>
-        <div class="facts">
-          <div><div class="fact-label">서버 ID</div><div id="server-id" class="fact-value">—</div></div>
-          <div><div class="fact-label">API 주소</div><div id="api-address" class="fact-value"></div></div>
-        </div>
-        <div class="token-row">
-          <label for="token" style="flex:1">관리 토큰<input id="token" type="password" autocomplete="current-password" placeholder="Bearer token"></label>
-          <button id="save-token">토큰 저장</button>
-        </div>
-      </section>
-      <section class="card">
-        <h2>디스플레이 상태</h2>
-        <p id="display-state" class="device-name">불러오는 중…</p>
-        <div id="display-details" class="muted">—</div>
-        <div class="actions">
-          <button id="refresh">새로고침</button>
-          <button id="start-stream" class="primary">스트림 시작</button>
-          <button id="stop-stream">스트림 중지</button>
-          <button id="destroy-display" class="danger">디스플레이 제거</button>
-        </div>
-      </section>
+      <div class="stack">
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title" data-i18n="sec_display">01 // DISPLAY &amp; STREAM</span>
+            <span id="display-meta" class="meta">—</span>
+          </div>
+          <p id="display-state" class="big">—</p>
+          <div id="display-details" class="meta">—</div>
+          <div class="fields-3">
+            <label><span data-i18n="lbl_width">너비 (px)</span><input id="width" type="number" min="320" max="7680" value="1920"></label>
+            <label><span data-i18n="lbl_height">높이 (px)</span><input id="height" type="number" min="240" max="4320" value="1080"></label>
+            <label><span data-i18n="lbl_fps">FPS</span><input id="fps" type="number" min="1" max="120" value="60"></label>
+          </div>
+          <div class="btns">
+            <button id="create-display" class="primary" data-i18n="btn_create">디스플레이 생성</button>
+            <button id="start-stream" data-i18n="btn_start_stream">스트림 시작</button>
+            <button id="stop-stream" data-i18n="btn_stop_stream">스트림 중지</button>
+            <button id="destroy-display" class="danger" data-i18n="btn_destroy">제거</button>
+            <button id="refresh" data-i18n="btn_refresh">새로고침</button>
+          </div>
+        </section>
+
+        <section id="vdd-card" class="card" hidden>
+          <div class="card-head">
+            <span class="card-title" data-i18n="sec_vdd">02 // WINDOWS VDD</span>
+            <span id="vdd-instance" class="meta">—</span>
+          </div>
+          <p id="vdd-state" class="big">—</p>
+          <div id="vdd-details" class="meta">—</div>
+          <div id="vdd-install-guide" class="meta" hidden style="margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:var(--radius);background:var(--inset)">
+            <span data-i18n="vdd_download_hint">VDD 드라이버가 필요합니다:</span>
+            <a href="https://github.com/VirtualDrivers/Virtual-Display-Driver/releases" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:underline;word-break:break-all">https://github.com/VirtualDrivers/Virtual-Display-Driver/releases</a>
+          </div>
+          <div style="margin-top:12px">
+            <label><span data-i18n="lbl_vdd_preset">지원 모드 프리셋</span>
+              <select id="vdd-modes" disabled><option value="">—</option></select>
+            </label>
+          </div>
+          <div class="btns">
+            <button id="vdd-refresh" data-i18n="btn_vdd_refresh">VDD 새로고침</button>
+            <button id="vdd-enable" class="primary" disabled data-i18n="btn_vdd_enable">활성화</button>
+            <button id="vdd-disable" class="danger" disabled data-i18n="btn_vdd_disable">비활성화</button>
+            <button id="vdd-restart" disabled data-i18n="btn_vdd_restart">재시작</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title" data-i18n="sec_sessions">03 // SESSIONS</span>
+            <div style="display:flex;align-items:center;gap:8px">
+              <span id="session-count" class="meta">0</span>
+              <button id="refresh-sessions" style="padding:4px 9px;font-size:11.5px" data-i18n="btn_refresh">새로고침</button>
+            </div>
+          </div>
+          <div id="sessions" class="session-list"></div>
+        </section>
+      </div>
+
+      <div class="stack">
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title" data-i18n="sec_access">04 // CLIENT ACCESS &amp; QR</span>
+            <span class="meta">HTTP SAME-ORIGIN</span>
+          </div>
+          <div class="qr-layout">
+            <div class="qr-wrap">
+              <canvas id="qr-canvas" width="118" height="118" aria-label="Client QR Code"></canvas>
+            </div>
+            <div class="url-stack">
+              <div>
+                <div class="kv-label" data-i18n="lbl_client_url">클라이언트 접속 주소 (iPad)</div>
+                <div class="url-row">
+                  <span id="client-url" class="url-text">—</span>
+                  <button id="copy-client-url" type="button" style="padding:4px 8px;font-size:11.5px" data-i18n="btn_copy">복사</button>
+                </div>
+              </div>
+              <div>
+                <div class="kv-label" data-i18n="lbl_console_url">관리 콘솔 주소</div>
+                <div class="url-row">
+                  <span id="console-url" class="url-text">—</span>
+                  <button id="copy-console-url" type="button" style="padding:4px 8px;font-size:11.5px" data-i18n="btn_copy">복사</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="token-row">
+            <label><span data-i18n="lbl_token">관리 토큰 (Bearer)</span>
+              <input id="token" type="password" autocomplete="current-password" placeholder="SLIMEDISPLAY_TOKEN">
+            </label>
+            <button id="save-token" type="button" data-i18n="btn_save">저장</button>
+            <button id="copy-token" type="button" data-i18n="btn_copy">복사</button>
+          </div>
+
+          <div class="kv-grid">
+            <div><div class="kv-label" data-i18n="lbl_device">장치</div><div id="device-name" class="kv-val">—</div></div>
+            <div><div class="kv-label" data-i18n="lbl_protocol">프로토콜 / 라이브러리</div><div id="protocol-lib" class="kv-val">—</div></div>
+            <div style="grid-column:1/-1"><div class="kv-label" data-i18n="lbl_server_id">서버 ID</div><div id="server-id" class="kv-val">—</div></div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title" data-i18n="sec_log">05 // EVENT LOG</span>
+            <button id="clear-log" type="button" style="padding:4px 9px;font-size:11.5px" data-i18n="btn_clear_log">지우기</button>
+          </div>
+          <pre id="log" aria-live="polite"></pre>
+        </section>
+      </div>
     </div>
-    <section class="card">
-      <h2>가상 디스플레이 구성</h2>
-      <div class="form-grid">
-        <label>너비 (px)<input id="width" type="number" min="320" max="7680" value="1920"></label>
-        <label>높이 (px)<input id="height" type="number" min="240" max="4320" value="1080"></label>
-        <label>프레임 속도 (FPS)<input id="fps" type="number" min="1" max="120" value="60"></label>
-      </div>
-      <div class="actions"><button id="create-display" class="primary">디스플레이 생성</button></div>
-    </section>
-    <section id="vdd-card" class="card" hidden>
-      <h2>Windows VDD 관리</h2>
-      <p id="vdd-state" class="device-name">불러오는 중…</p>
-      <div id="vdd-details" class="muted">—</div>
-      <div style="margin-top:14px">
-        <label>지원 모드 프리셋
-          <select id="vdd-modes" disabled>
-            <option value="">불러오는 중…</option>
-          </select>
-        </label>
-      </div>
-      <div class="actions">
-        <button id="vdd-refresh">VDD 새로고침</button>
-        <button id="vdd-enable" class="primary" disabled>VDD 활성화</button>
-        <button id="vdd-disable" class="danger" disabled>VDD 비활성화</button>
-        <button id="vdd-restart" disabled>VDD 재시작</button>
-      </div>
-    </section>
-    <section class="card">
-      <div class="session-heading">
-        <div><h2 style="margin-bottom:2px">연결된 클라이언트</h2><span id="session-count" class="muted">0개 세션</span></div>
-        <button id="refresh-sessions">세션 새로고침</button>
-      </div>
-      <div id="sessions" class="session-list"><div class="empty">불러오는 중…</div></div>
-    </section>
-    <section class="card">
-      <div class="session-heading">
-        <h2 style="margin:0">로그</h2>
-        <button id="clear-log">로그 지우기</button>
-      </div>
-      <pre id="log" aria-live="polite" style="margin-top:12px"></pre>
-    </section>
-  </main>
+  </div>
+
   <script>
+    /* Minimal zero-dependency QR Code generator (Byte mode, EC Level L, Ver 1-6) */
+    const QR = (() => {
+      const EC_L = [0, 7, 10, 15, 20, 26, 18];
+      const TOTAL_L = [0, 26, 44, 70, 100, 134, 172];
+      const BLOCKS_L = [0, 1, 1, 1, 1, 1, 2];
+      const ALIGN = [[], [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34]];
+
+      const EXP = new Uint8Array(512), LOG = new Uint8Array(256);
+      for (let i = 0, v = 1; i < 255; i++) {
+        EXP[i] = v; EXP[i + 255] = v; LOG[v] = i;
+        v = (v << 1) ^ (v & 128 ? 0x11d : 0);
+      }
+      const mul = (a, b) => (a && b) ? EXP[LOG[a] + LOG[b]] : 0;
+
+      function rsGen(deg) {
+        let p = [1];
+        for (let i = 0; i < deg; i++) {
+          const next = new Array(p.length + 1).fill(0);
+          const g = EXP[i];
+          for (let j = 0; j < p.length; j++) {
+            next[j] ^= p[j];
+            next[j + 1] ^= mul(p[j], g);
+          }
+          p = next;
+        }
+        return p;
+      }
+
+      function rsEc(data, ecLen) {
+        const gen = rsGen(ecLen);
+        const res = new Uint8Array(data.length + ecLen);
+        res.set(data);
+        for (let i = 0; i < data.length; i++) {
+          const f = res[i];
+          if (!f) continue;
+          for (let j = 0; j < gen.length; j++) res[i + j] ^= mul(gen[j], f);
+        }
+        return res.slice(data.length);
+      }
+
+      function encodeBytes(text) {
+        const bytes = new TextEncoder().encode(text);
+        let ver = 1;
+        while (ver <= 6 && bytes.length + 2 > TOTAL_L[ver] - EC_L[ver] * BLOCKS_L[ver]) ver++;
+        if (ver > 6) throw new Error("URL too long for QR");
+
+        const totalCw = TOTAL_L[ver];
+        const blocks = BLOCKS_L[ver];
+        const ecPerBlock = EC_L[ver];
+        const dataCw = totalCw - ecPerBlock * blocks;
+
+        const bits = [];
+        const push = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1); };
+        push(0b0100, 4);
+        push(bytes.length, 8);
+        for (const b of bytes) push(b, 8);
+        push(0, Math.min(4, dataCw * 8 - bits.length));
+        while (bits.length % 8) bits.push(0);
+        const pad = [0xec, 0x11];
+        for (let i = 0; bits.length < dataCw * 8; i++) push(pad[i & 1], 8);
+
+        const data = new Uint8Array(dataCw);
+        for (let i = 0; i < dataCw; i++) {
+          let v = 0;
+          for (let b = 0; b < 8; b++) v = (v << 1) | bits[i * 8 + b];
+          data[i] = v;
+        }
+
+        const blockLen = Math.floor(dataCw / blocks);
+        const extra = dataCw % blocks;
+        const dBlocks = [], eBlocks = [];
+        let off = 0;
+        for (let b = 0; b < blocks; b++) {
+          const len = blockLen + (b >= blocks - extra ? 1 : 0);
+          const slice = data.slice(off, off + len);
+          off += len;
+          dBlocks.push(slice);
+          eBlocks.push(rsEc(slice, ecPerBlock));
+        }
+
+        const stream = [];
+        const maxD = Math.max(...dBlocks.map((b) => b.length));
+        for (let i = 0; i < maxD; i++) for (const b of dBlocks) if (i < b.length) stream.push(b[i]);
+        for (let i = 0; i < ecPerBlock; i++) for (const b of eBlocks) stream.push(b[i]);
+
+        const size = ver * 4 + 17;
+        const m = Array.from({ length: size }, () => new Int8Array(size).fill(-1));
+        const res = Array.from({ length: size }, () => new Uint8Array(size));
+
+        const set = (r, c, v, lock = true) => { m[r][c] = v ? 1 : 0; if (lock) res[r][c] = 1; };
+        const finder = (r0, c0) => {
+          for (let r = -1; r <= 7; r++) for (let c = -1; c <= 7; c++) {
+            const rr = r0 + r, cc = c0 + c;
+            if (rr < 0 || cc < 0 || rr >= size || cc >= size) continue;
+            const on = r >= 0 && r <= 6 && c >= 0 && c <= 6 && (r === 0 || r === 6 || c === 0 || c === 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4));
+            set(rr, cc, on);
+          }
+        };
+        finder(0, 0); finder(0, size - 7); finder(size - 7, 0);
+
+        for (let i = 8; i < size - 8; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+        set(size - 8, 8, 1);
+
+        const pos = ALIGN[ver];
+        for (const r of pos) for (const c of pos) {
+          if (res[r][c]) continue;
+          for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) {
+            set(r + dr, c + dc, Math.abs(dr) === 2 || Math.abs(dc) === 2 || (dr === 0 && dc === 0));
+          }
+        }
+
+        for (let i = 0; i < 9; i++) {
+          if (i !== 6) { res[8][i] = 1; res[i][8] = 1; }
+          if (i < 8) { res[8][size - 1 - i] = 1; res[size - 1 - i][8] = 1; }
+        }
+
+        const allBits = [];
+        for (const byte of stream) for (let b = 7; b >= 0; b--) allBits.push((byte >> b) & 1);
+        let idx = 0, dir = -1;
+        for (let c = size - 1; c > 0; c -= 2) {
+          if (c === 6) c--;
+          for (let r = dir < 0 ? size - 1 : 0; dir < 0 ? r >= 0 : r < size; r += dir) {
+            for (const cc of [c, c - 1]) {
+              if (!res[r][cc]) {
+                const bit = idx < allBits.length ? allBits[idx++] : 0;
+                const mask = (r + cc) % 2 === 0 ? 1 : 0;
+                m[r][cc] = bit ^ mask;
+              }
+            }
+          }
+          dir = -dir;
+        }
+
+        // Format info for EC=L (01), Mask=0 (000) -> 0b111011111000100 (0x77c4)
+        const fmt = 0x77c4;
+        for (let i = 0; i < 15; i++) {
+          const bit = (fmt >> (14 - i)) & 1;
+          if (i < 6) set(8, i, bit);
+          else if (i < 8) set(8, i + 1, bit);
+          else set(8, size - 15 + i, bit);
+
+          if (i < 8) set(size - 1 - i, 8, bit);
+          else if (i === 8) set(7, 8, bit);
+          else set(14 - i, 8, bit);
+        }
+        return m;
+      }
+
+      return {
+        draw(canvas, text) {
+          const ctx = canvas.getContext("2d");
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          try {
+            const matrix = encodeBytes(text);
+            const n = matrix.length;
+            const scale = Math.floor(canvas.width / n);
+            const offset = Math.floor((canvas.width - scale * n) / 2);
+            ctx.fillStyle = "#111111";
+            for (let r = 0; r < n; r++) {
+              for (let c = 0; c < n; c++) {
+                if (matrix[r][c] === 1) ctx.fillRect(offset + c * scale, offset + r * scale, scale, scale);
+              }
+            }
+          } catch {
+            ctx.fillStyle = "#666666";
+            ctx.font = "11px monospace";
+            ctx.fillText("QR ERROR", 24, 62);
+          }
+        },
+      };
+    })();
+
+    const I18N = {
+      ko: {
+        sec_display: "01 // 디스플레이 & 스트림",
+        sec_vdd: "02 // WINDOWS VDD",
+        sec_sessions: "03 // 연결된 세션",
+        sec_access: "04 // 클라이언트 접속 & QR",
+        sec_log: "05 // 이벤트 로그",
+        lbl_width: "너비 (px)",
+        lbl_height: "높이 (px)",
+        lbl_fps: "FPS",
+        lbl_vdd_preset: "지원 모드 프리셋",
+        lbl_client_url: "클라이언트 접속 주소 (iPad)",
+        lbl_console_url: "관리 콘솔 주소",
+        lbl_token: "관리 토큰 (Bearer)",
+        lbl_device: "장치",
+        lbl_protocol: "프로토콜 / 라이브러리",
+        lbl_server_id: "서버 ID",
+        btn_create: "디스플레이 생성",
+        btn_start_stream: "스트림 시작",
+        btn_stop_stream: "스트림 중지",
+        btn_destroy: "제거",
+        btn_refresh: "새로고침",
+        btn_vdd_refresh: "VDD 새로고침",
+        btn_vdd_enable: "활성화",
+        btn_vdd_disable: "비활성화",
+        btn_vdd_restart: "재시작",
+        btn_copy: "복사",
+        btn_save: "저장",
+        btn_clear_log: "지우기",
+        online: "연결됨",
+        offline: "연결 실패",
+        checking: "확인 중",
+        no_display: "생성된 가상 디스플레이가 없습니다.",
+        no_sessions: "현재 연결된 클라이언트 세션이 없습니다.",
+        vdd_enabled: "활성",
+        vdd_disabled: "비활성",
+        vdd_missing: "VDD 미설치",
+        vdd_missing_detail: "Windows Virtual Display Driver가 감지되지 않았습니다.",
+        vdd_download_hint: "아래 링크에서 Virtual Display Driver(VDD)를 다운로드해 설치한 뒤 새로고침하세요:",
+        vdd_err: "조회 오류",
+        vdd_no_modes: "지원 모드 없음",
+        vdd_inactive_modes: "VDD 비활성 상태",
+        vdd_select_mode: "지원 모드 선택",
+        states: {
+          Created: "생성됨 · 디스플레이 없음",
+          DisplayReady: "준비됨",
+          Capturing: "캡처 중",
+          Encoding: "스트리밍 중",
+          Stopped: "종료됨",
+          Uninitialized: "초기화되지 않음",
+        },
+      },
+      en: {
+        sec_display: "01 // DISPLAY & STREAM",
+        sec_vdd: "02 // WINDOWS VDD",
+        sec_sessions: "03 // SESSIONS",
+        sec_access: "04 // CLIENT ACCESS & QR",
+        sec_log: "05 // EVENT LOG",
+        lbl_width: "Width (px)",
+        lbl_height: "Height (px)",
+        lbl_fps: "FPS",
+        lbl_vdd_preset: "Supported Mode Preset",
+        lbl_client_url: "Client URL (iPad)",
+        lbl_console_url: "Console URL",
+        lbl_token: "Admin Token (Bearer)",
+        lbl_device: "Device",
+        lbl_protocol: "Protocol / Library",
+        lbl_server_id: "Server ID",
+        btn_create: "Create Display",
+        btn_start_stream: "Start Stream",
+        btn_stop_stream: "Stop Stream",
+        btn_destroy: "Destroy",
+        btn_refresh: "Refresh",
+        btn_vdd_refresh: "Refresh VDD",
+        btn_vdd_enable: "Enable",
+        btn_vdd_disable: "Disable",
+        btn_vdd_restart: "Restart",
+        btn_copy: "Copy",
+        btn_save: "Save",
+        btn_clear_log: "Clear",
+        online: "ONLINE",
+        offline: "OFFLINE",
+        checking: "CHECKING",
+        no_display: "No virtual display created.",
+        no_sessions: "No active client sessions.",
+        vdd_enabled: "Enabled",
+        vdd_disabled: "Disabled",
+        vdd_missing: "Not Installed",
+        vdd_missing_detail: "Windows Virtual Display Driver was not detected.",
+        vdd_download_hint: "Download and install Virtual Display Driver (VDD), then click Refresh:",
+        vdd_err: "Query Error",
+        vdd_no_modes: "No supported modes",
+        vdd_inactive_modes: "VDD is disabled",
+        vdd_select_mode: "Select mode",
+        states: {
+          Created: "Created · No Display",
+          DisplayReady: "DisplayReady",
+          Capturing: "Capturing",
+          Encoding: "Streaming",
+          Stopped: "Stopped",
+          Uninitialized: "Uninitialized",
+        },
+      },
+    };
+
     const $ = (id) => document.getElementById(id);
     const tokenInput = $("token");
     tokenInput.value = localStorage.getItem("slimedisplay-token") || "";
-    $("api-address").textContent = location.host;
+
+    let currentLang = localStorage.getItem("slimedisplay-lang") || "ko";
+    let currentTheme = localStorage.getItem("slimedisplay-theme") || "dark";
+    let lastDevice = null;
+    let lastDisplay = null;
+    let lastVdd = null;
+    let lastSessions = null;
+
+    function t(key) {
+      return I18N[currentLang][key] ?? key;
+    }
+
+    function applyTheme(theme) {
+      currentTheme = theme === "light" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", currentTheme);
+      localStorage.setItem("slimedisplay-theme", currentTheme);
+      $("theme-dark").classList.toggle("active", currentTheme === "dark");
+      $("theme-light").classList.toggle("active", currentTheme === "light");
+    }
+
+    function applyLang(lang) {
+      currentLang = lang === "en" ? "en" : "ko";
+      document.documentElement.lang = currentLang;
+      localStorage.setItem("slimedisplay-lang", currentLang);
+      $("lang-ko").classList.toggle("active", currentLang === "ko");
+      $("lang-en").classList.toggle("active", currentLang === "en");
+      document.querySelectorAll("[data-i18n]").forEach((el) => {
+        el.textContent = t(el.dataset.i18n);
+      });
+      if (lastDevice) renderDevice(lastDevice);
+      if (lastDisplay) renderDisplay(lastDisplay);
+      if (lastVdd) renderVdd(lastVdd);
+      if (lastSessions) renderSessions(lastSessions);
+    }
 
     function log(message) {
       const time = new Date().toLocaleTimeString();
@@ -192,9 +680,7 @@
     function setNotice(message, isError = false) {
       $("notice").textContent = message;
       $("notice").classList.toggle("error", isError);
-      if (message) {
-        log(isError ? `[오류] ${message}` : message);
-      }
+      if (message) log(isError ? `[ERR] ${message}` : message);
     }
 
     async function request(path, { auth = false, ...options } = {}) {
@@ -202,7 +688,9 @@
       if (options.body) headers.set("Content-Type", "application/json");
       if (auth) {
         const token = tokenInput.value.trim();
-        if (!token) throw new Error("관리 토큰을 입력하고 저장하세요.");
+        if (!token) {
+          throw new Error(currentLang === "ko" ? "관리 토큰을 입력하고 저장하세요." : "Enter and save the admin token.");
+        }
         headers.set("Authorization", `Bearer ${token}`);
       }
       const response = await fetch(path, { ...options, headers });
@@ -218,31 +706,36 @@
       return response.json();
     }
 
-    async function refreshDevice() {
-      const device = await request("/api/device");
-      $("device-name").textContent = device.name;
-      $("server-id").textContent = device.server_id;
-      $("protocol-version").textContent = device.protocol_version;
-      $("library-version").textContent = device.library_version ?? "알 수 없음";
-      $("health-dot").classList.add("online");
-      $("health-label").textContent = "서버 연결됨";
+    function updateAccessUrls(device) {
+      const base = device?.lan_ip
+        ? `${location.protocol}//${device.lan_ip}:${device.http_port}`
+        : location.origin;
+      const token = tokenInput.value.trim();
+      const clientUrl = token ? `${base}/client/?token=${encodeURIComponent(token)}` : `${base}/client/`;
+      const consoleUrl = `${base}/`;
+      $("client-url").textContent = `${base}/client/`;
+      $("console-url").textContent = consoleUrl;
+      QR.draw($("qr-canvas"), clientUrl);
     }
 
-    async function refreshDisplay() {
-      const display = await request("/api/display");
-      const stateNames = {
-        Created: "생성됨 · 디스플레이 없음",
-        DisplayReady: "준비됨",
-        Capturing: "캡처 중",
-        Encoding: "스트리밍 중",
-        Stopped: "종료됨",
-        Uninitialized: "초기화되지 않음",
-      };
-      $("display-state").textContent = stateNames[display.state] || display.state;
+    function renderDevice(device) {
+      lastDevice = device;
+      $("device-name").textContent = device.name;
+      $("server-id").textContent = device.server_id;
+      $("protocol-lib").textContent = `v${device.protocol_version} / ${device.library_version ?? "—"}`;
+      $("health-dot").classList.add("online");
+      $("health-label").textContent = t("online");
+      updateAccessUrls(device);
+    }
+
+    function renderDisplay(display) {
+      lastDisplay = display;
+      $("display-state").textContent = t("states")[display.state] || display.state;
       const info = display.info;
+      $("display-meta").textContent = info ? `ID ${info.id}` : "—";
       $("display-details").textContent = info
-        ? `ID ${info.id} · ${info.width} × ${info.height} · 주사율 ${info.refresh_rate} Hz`
-        : "생성된 가상 디스플레이가 없습니다.";
+        ? `${info.width} × ${info.height} · ${info.refresh_rate} Hz`
+        : t("no_display");
       const exists = Boolean(info);
       $("create-display").disabled = exists || display.state === "Stopped";
       $("destroy-display").disabled = !exists;
@@ -251,6 +744,7 @@
     }
 
     function renderVdd(vdd) {
+      lastVdd = vdd;
       const card = $("vdd-card");
       if (!vdd || !vdd.supported) {
         card.hidden = true;
@@ -258,15 +752,22 @@
       }
       card.hidden = false;
 
+      const installGuide = $("vdd-install-guide");
       if (vdd.error) {
-        $("vdd-state").textContent = "조회 오류";
+        $("vdd-state").textContent = t("vdd_err");
+        $("vdd-instance").textContent = "—";
         $("vdd-details").textContent = vdd.error;
+        installGuide.hidden = true;
       } else if (!vdd.installed || !vdd.device) {
-        $("vdd-state").textContent = "VDD 미설치";
-        $("vdd-details").textContent = "Windows Virtual Display Driver가 감지되지 않았습니다.";
+        $("vdd-state").textContent = t("vdd_missing");
+        $("vdd-instance").textContent = "—";
+        $("vdd-details").textContent = t("vdd_missing_detail");
+        installGuide.hidden = false;
       } else {
-        $("vdd-state").textContent = vdd.device.is_enabled ? "활성" : "비활성";
-        $("vdd-details").textContent = `${vdd.device.friendly_name} · ${vdd.device.instance_id}`;
+        $("vdd-state").textContent = vdd.device.is_enabled ? t("vdd_enabled") : t("vdd_disabled");
+        $("vdd-instance").textContent = vdd.device.instance_id;
+        $("vdd-details").textContent = vdd.device.friendly_name;
+        installGuide.hidden = true;
       }
 
       const installed = Boolean(vdd.installed && vdd.device);
@@ -281,12 +782,12 @@
       const modes = Array.isArray(vdd.modes) ? vdd.modes : [];
       if (!modes.length) {
         select.disabled = true;
-        select.add(new Option(enabled ? "지원 모드 없음" : "VDD 비활성 상태", ""));
+        select.add(new Option(enabled ? t("vdd_no_modes") : t("vdd_inactive_modes"), ""));
         return;
       }
 
       select.disabled = false;
-      select.add(new Option(`지원 모드 선택 (${modes.length}개)`, ""));
+      select.add(new Option(`${t("vdd_select_mode")} (${modes.length})`, ""));
       for (const mode of modes) {
         const value = `${mode.width}x${mode.height}x${mode.refresh_rate}`;
         select.add(new Option(`${mode.width} × ${mode.height} · ${mode.refresh_rate} Hz`, value));
@@ -296,84 +797,97 @@
       }
     }
 
-    async function refreshVdd() {
-      const vdd = await request("/api/vdd");
-      renderVdd(vdd);
-    }
-
-    async function refreshSessions() {
-      const sessions = await request("/api/sessions", { auth: true });
-      $("session-count").textContent = `${sessions.length}개 세션`;
+    function renderSessions(sessions) {
+      lastSessions = sessions;
+      $("session-count").textContent = `${sessions.length}`;
       const list = $("sessions");
       list.replaceChildren();
       if (!sessions.length) {
-        list.innerHTML = '<div class="empty">현재 연결된 클라이언트 세션이 없습니다.</div>';
+        const empty = document.createElement("div");
+        empty.className = "meta";
+        empty.textContent = t("no_sessions");
+        list.append(empty);
         return;
       }
       for (const session of sessions) {
         const row = document.createElement("div");
         row.className = "session";
         const id = document.createElement("span");
-        id.className = "session-id";
         id.textContent = session.session_id;
         const state = document.createElement("span");
-        state.className = "badge";
+        state.className = "meta";
         state.textContent = session.state;
         row.append(id, state);
         list.append(row);
       }
     }
 
+    async function refreshDevice() { renderDevice(await request("/api/device")); }
+    async function refreshDisplay() { renderDisplay(await request("/api/display")); }
+    async function refreshVdd() { renderVdd(await request("/api/vdd")); }
+    async function refreshSessions() { renderSessions(await request("/api/sessions", { auth: true })); }
+
     async function refreshAll(clearNotice = false) {
       if (clearNotice) setNotice("");
       try {
         await Promise.all([refreshDevice(), refreshDisplay(), refreshVdd()]);
-        $("health-dot").classList.add("online");
-        $("health-label").textContent = "서버 연결됨";
       } catch (error) {
         $("health-dot").classList.remove("online");
-        $("health-label").textContent = "서버 연결 실패";
+        $("health-label").textContent = t("offline");
         setNotice(error.message, true);
       }
       try {
         await refreshSessions();
       } catch (error) {
-        $("session-count").textContent = "조회 실패";
-        $("sessions").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
-        if (!tokenInput.value.trim()) setNotice("세션 목록을 보려면 서버 관리 토큰을 입력하세요.", true);
+        $("sessions").textContent = error.message;
       }
-    }
-
-    function escapeHtml(value) {
-      return value.replace(/[&<>"']/g, (char) => ({
-        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-      })[char]);
     }
 
     async function performAction(label, action) {
-      setNotice(`${label} 요청 중…`);
+      setNotice(`${label}…`);
       try {
         await action();
-        setNotice(`${label} 완료`);
-        await refreshAll();
+        setNotice(`${label} OK`);
+        await refreshAll(false);
       } catch (error) {
-        const message = error.message.includes("administrator privileges")
-          ? "관리자 권한으로 SlimeDisplay-server를 실행해야 VDD를 활성화/비활성화할 수 있습니다."
+        const msg = error.message.includes("administrator privileges")
+          ? (currentLang === "ko"
+            ? "관리자 권한으로 서버를 실행해야 VDD를 제어할 수 있습니다."
+            : "Run SlimeDisplay-server as Administrator to control VDD.")
           : error.message;
-        setNotice(`${label} 실패: ${message}`, true);
+        setNotice(`${label}: ${msg}`, true);
       }
     }
 
+    async function copyText(text, label) {
+      try {
+        await navigator.clipboard.writeText(text);
+        setNotice(`${label} ${currentLang === "ko" ? "복사됨" : "copied"}`);
+      } catch {
+        setNotice(currentLang === "ko" ? "클립보드 복사 실패" : "Clipboard copy failed", true);
+      }
+    }
+
+    $("theme-dark").onclick = () => applyTheme("dark");
+    $("theme-light").onclick = () => applyTheme("light");
+    $("lang-ko").onclick = () => applyLang("ko");
+    $("lang-en").onclick = () => applyLang("en");
+
     $("save-token").onclick = () => {
       localStorage.setItem("slimedisplay-token", tokenInput.value.trim());
-      setNotice("관리 토큰을 이 브라우저에 저장했습니다.");
+      if (lastDevice) updateAccessUrls(lastDevice);
+      setNotice(currentLang === "ko" ? "토큰 저장 완료" : "Token saved");
       refreshSessions().catch((error) => setNotice(error.message, true));
     };
+    $("copy-client-url").onclick = () => copyText($("client-url").textContent, "Client URL");
+    $("copy-console-url").onclick = () => copyText($("console-url").textContent, "Console URL");
+    $("copy-token").onclick = () => copyText(tokenInput.value.trim(), "Token");
     $("refresh").onclick = () => refreshAll(true);
-    $("clear-log").onclick = () => { $("log").textContent = ""; };
     $("refresh-sessions").onclick = () => refreshSessions().catch((error) => setNotice(error.message, true));
-    $("create-display").onclick = () => performAction("디스플레이 생성", async () => {
-      await request("/api/display", {
+    $("clear-log").onclick = () => { $("log").textContent = ""; };
+
+    $("create-display").onclick = () => performAction("Create Display", () =>
+      request("/api/display", {
         method: "POST",
         auth: true,
         body: JSON.stringify({
@@ -381,25 +895,22 @@
           height: Number($("height").value),
           fps: Number($("fps").value),
         }),
-      });
-    });
-    $("destroy-display").onclick = () => {
-      if (confirm("가상 디스플레이를 제거할까요? 실행 중인 스트림도 중지됩니다.")) {
-        performAction("디스플레이 제거", () => request("/api/display", { method: "DELETE", auth: true }));
-      }
-    };
-    $("start-stream").onclick = () => performAction("스트림 시작", () =>
+      }));
+    $("destroy-display").onclick = () => performAction("Destroy Display", () =>
+      request("/api/display", { method: "DELETE", auth: true }));
+    $("start-stream").onclick = () => performAction("Start Stream", () =>
       request("/api/stream/start", { method: "POST", auth: true }));
-    $("stop-stream").onclick = () => performAction("스트림 중지", () =>
+    $("stop-stream").onclick = () => performAction("Stop Stream", () =>
       request("/api/stream/stop", { method: "POST", auth: true }));
-    $("vdd-refresh").onclick = () => performAction("VDD 상태 조회", refreshVdd);
-    $("vdd-enable").onclick = () => performAction("VDD 활성화", async () => {
+
+    $("vdd-refresh").onclick = () => performAction("Refresh VDD", refreshVdd);
+    $("vdd-enable").onclick = () => performAction("Enable VDD", async () => {
       renderVdd(await request("/api/vdd/enable", { method: "POST", auth: true }));
     });
-    $("vdd-disable").onclick = () => performAction("VDD 비활성화", async () => {
+    $("vdd-disable").onclick = () => performAction("Disable VDD", async () => {
       renderVdd(await request("/api/vdd/disable", { method: "POST", auth: true }));
     });
-    $("vdd-restart").onclick = () => performAction("VDD 재시작", async () => {
+    $("vdd-restart").onclick = () => performAction("Restart VDD", async () => {
       renderVdd(await request("/api/vdd/restart", { method: "POST", auth: true }));
     });
     $("vdd-modes").onchange = (event) => {
@@ -410,12 +921,15 @@
         $("width").value = width;
         $("height").value = height;
         $("fps").value = fps;
-        setNotice(`VDD 프리셋 적용: ${width} × ${height} @ ${fps} Hz`);
+        setNotice(`VDD Preset: ${width}×${height} @ ${fps}Hz`);
       }
     };
 
-    refreshAll();
-    setInterval(refreshAll, 5000);
+    applyTheme(currentTheme);
+    applyLang(currentLang);
+    updateAccessUrls(null);
+    refreshAll(false);
+    setInterval(() => refreshAll(false), 5000);
   </script>
 </body>
 </html>

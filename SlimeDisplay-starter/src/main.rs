@@ -1,0 +1,357 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+
+use eframe::egui;
+
+const BG: egui::Color32 = egui::Color32::from_rgb(0x13, 0x15, 0x13);
+const PANEL: egui::Color32 = egui::Color32::from_rgb(0x19, 0x1c, 0x19);
+const INSET: egui::Color32 = egui::Color32::from_rgb(0x0e, 0x10, 0x0e);
+const LINE: egui::Color32 = egui::Color32::from_rgb(0x2d, 0x32, 0x2d);
+const FG: egui::Color32 = egui::Color32::from_rgb(0xe2, 0xe6, 0xdf);
+const MUTED: egui::Color32 = egui::Color32::from_rgb(0x84, 0x8c, 0x82);
+const AMBER: egui::Color32 = egui::Color32::from_rgb(0xd9, 0x9b, 0x26);
+const DANGER: egui::Color32 = egui::Color32::from_rgb(0xd9, 0x5b, 0x5b);
+
+fn main() -> eframe::Result<()> {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png"))
+        .expect("invalid starter icon PNG");
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("SlimeDisplay Starter")
+            .with_icon(icon)
+            .with_inner_size([340.0, 340.0])
+            .with_min_inner_size([340.0, 340.0])
+            .with_max_inner_size([340.0, 340.0])
+            .with_resizable(false),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "SlimeDisplay Starter",
+        options,
+        Box::new(|cc| {
+            configure_style(&cc.egui_ctx);
+            Ok(Box::new(StarterApp::default()))
+        }),
+    )
+}
+
+fn configure_style(ctx: &egui::Context) {
+    let mut style = (*ctx.style()).clone();
+    style.visuals = egui::Visuals::dark();
+    style.visuals.panel_fill = BG;
+    style.visuals.window_fill = BG;
+    style.visuals.extreme_bg_color = INSET;
+    style.visuals.widgets.noninteractive.bg_fill = PANEL;
+    style.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, LINE);
+    style.visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, FG);
+    style.visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(0x23, 0x28, 0x23);
+    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0x3a, 0x41, 0x3a));
+    style.visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, FG);
+    style.visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(0x2a, 0x30, 0x2a);
+    style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, AMBER);
+    style.visuals.widgets.active.bg_fill = AMBER;
+    style.visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, BG);
+    let radius = egui::Rounding::same(2.0);
+    style.visuals.widgets.noninteractive.rounding = radius;
+    style.visuals.widgets.inactive.rounding = radius;
+    style.visuals.widgets.hovered.rounding = radius;
+    style.visuals.widgets.active.rounding = radius;
+    ctx.set_style(style);
+}
+
+struct StarterApp {
+    port: String,
+    token: String,
+    show_token: bool,
+    child: Option<Child>,
+    status_text: String,
+    is_error: bool,
+}
+
+impl Default for StarterApp {
+    fn default() -> Self {
+        Self {
+            port: "8080".to_owned(),
+            token: "local-dev-token".to_owned(),
+            show_token: false,
+            child: None,
+            status_text: "Ready".to_owned(),
+            is_error: false,
+        }
+    }
+}
+
+impl Drop for StarterApp {
+    fn drop(&mut self) {
+        self.stop_server();
+    }
+}
+
+impl StarterApp {
+    fn is_running(&mut self) -> bool {
+        let Some(child) = self.child.as_mut() else {
+            return false;
+        };
+        match child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(status)) => {
+                self.child = None;
+                self.status_text = format!("Exited ({status})");
+                self.is_error = !status.success();
+                false
+            }
+            Err(err) => {
+                self.child = None;
+                self.status_text = format!("Error: {err}");
+                self.is_error = true;
+                false
+            }
+        }
+    }
+
+    fn start_server(&mut self) {
+        let port: u16 = match self.port.trim().parse() {
+            Ok(p) if p > 0 => p,
+            _ => {
+                self.status_text = "Invalid port (1-65535)".to_owned();
+                self.is_error = true;
+                return;
+            }
+        };
+
+        let token = self.token.trim();
+        if token.is_empty() {
+            self.status_text = "Token is required".to_owned();
+            self.is_error = true;
+            return;
+        }
+
+        let server_bin = resolve_server_binary();
+        let mut cmd = Command::new(&server_bin);
+        if let Some(parent) = server_bin.parent() {
+            if !parent.as_os_str().is_empty() {
+                cmd.current_dir(parent);
+            }
+        }
+        cmd.env("SLIMEDISPLAY_HTTP_ADDR", format!("0.0.0.0:{port}"))
+            .env("SLIMEDISPLAY_TOKEN", token)
+            .env("RUST_LOG", "warn,slime_display_server=info")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        match cmd.spawn() {
+            Ok(child) => {
+                self.child = Some(child);
+                self.status_text = format!("Running on :{port}");
+                self.is_error = false;
+            }
+            Err(err) => {
+                self.status_text = format!("Failed: {err}");
+                self.is_error = true;
+            }
+        }
+    }
+
+    fn stop_server(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+            self.status_text = "Stopped".to_owned();
+            self.is_error = false;
+        }
+    }
+
+    fn open_console(&self) {
+        let port = self.port.trim();
+        let url = format!("http://127.0.0.1:{port}/");
+        #[cfg(windows)]
+        let _ = Command::new("cmd").args(["/C", "start", "", &url]).spawn();
+        #[cfg(target_os = "macos")]
+        let _ = Command::new("open").arg(&url).spawn();
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        let _ = Command::new("xdg-open").arg(&url).spawn();
+    }
+}
+
+impl eframe::App for StarterApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let running = self.is_running();
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(BG).inner_margin(16.0))
+            .show(ctx, |ui| {
+                ui.vertical(|ui| {
+                    // Header
+                    egui::Frame::none()
+                        .fill(PANEL)
+                        .stroke(egui::Stroke::new(1.0_f32, LINE))
+                        .rounding(2.0)
+                        .inner_margin(10.0)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let led_color = if running { AMBER } else { MUTED };
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(8.0, 8.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().circle_filled(rect.center(), 4.0, led_color);
+                                ui.label(
+                                    egui::RichText::new("SLIMEDISPLAY // STARTER")
+                                        .monospace()
+                                        .strong()
+                                        .size(12.5)
+                                        .color(FG),
+                                );
+                            });
+                        });
+
+                    ui.add_space(12.0);
+
+                    // Form Card
+                    egui::Frame::none()
+                        .fill(PANEL)
+                        .stroke(egui::Stroke::new(1.0_f32, LINE))
+                        .rounding(2.0)
+                        .inner_margin(14.0)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+
+                            ui.label(egui::RichText::new("PORT").monospace().size(11.0).color(MUTED));
+                            ui.add_space(3.0);
+                            ui.add_enabled(
+                                !running,
+                                egui::TextEdit::singleline(&mut self.port)
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_width(f32::INFINITY),
+                            );
+
+                            ui.add_space(10.0);
+
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("TOKEN (PASSWORD)")
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(MUTED),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let label = if self.show_token { "HIDE" } else { "SHOW" };
+                                        if ui
+                                            .add(egui::Button::new(
+                                                egui::RichText::new(label).monospace().size(10.0),
+                                            ))
+                                            .clicked()
+                                        {
+                                            self.show_token = !self.show_token;
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(3.0);
+                            ui.add_enabled(
+                                !running,
+                                egui::TextEdit::singleline(&mut self.token)
+                                    .password(!self.show_token)
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_width(f32::INFINITY),
+                            );
+
+                            ui.add_space(14.0);
+
+                            ui.horizontal(|ui| {
+                                if running {
+                                    let stop_btn = egui::Button::new(
+                                        egui::RichText::new("STOP")
+                                            .monospace()
+                                            .strong()
+                                            .color(DANGER),
+                                    )
+                                    .fill(egui::Color32::from_rgb(0x26, 0x16, 0x16))
+                                    .stroke(egui::Stroke::new(
+                                        1.0_f32,
+                                        egui::Color32::from_rgb(0x57, 0x2b, 0x2b),
+                                    ))
+                                    .min_size(egui::vec2(100.0, 32.0));
+                                    if ui.add(stop_btn).clicked() {
+                                        self.stop_server();
+                                    }
+                                } else {
+                                    let start_btn = egui::Button::new(
+                                        egui::RichText::new("START")
+                                            .monospace()
+                                            .strong()
+                                            .color(BG),
+                                    )
+                                    .fill(AMBER)
+                                    .stroke(egui::Stroke::new(1.0_f32, AMBER))
+                                    .min_size(egui::vec2(100.0, 32.0));
+                                    if ui.add(start_btn).clicked() {
+                                        self.start_server();
+                                    }
+                                }
+
+                                ui.add_space(6.0);
+
+                                let open_btn = egui::Button::new(
+                                    egui::RichText::new("OPEN CONSOLE").monospace().size(11.5),
+                                )
+                                .min_size(egui::vec2(ui.available_width(), 32.0));
+                                if ui.add_enabled(running, open_btn).clicked() {
+                                    self.open_console();
+                                }
+                            });
+                        });
+
+                    ui.add_space(10.0);
+
+                    // Footer Status
+                    let status_color = if self.is_error {
+                        DANGER
+                    } else if running {
+                        AMBER
+                    } else {
+                        MUTED
+                    };
+                    ui.label(
+                        egui::RichText::new(&self.status_text)
+                            .monospace()
+                            .size(11.5)
+                            .color(status_color),
+                    );
+                });
+            });
+    }
+}
+
+fn resolve_server_binary() -> PathBuf {
+    let exe_name = if cfg!(windows) {
+        "slime-display-server.exe"
+    } else {
+        "slime-display-server"
+    };
+
+    if let Ok(current_exe) = std::env::current_exe() {
+        if let Some(dir) = current_exe.parent() {
+            let sibling = dir.join(exe_name);
+            if sibling.exists() {
+                return sibling;
+            }
+        }
+    }
+
+    PathBuf::from(exe_name)
+}

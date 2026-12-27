@@ -1,0 +1,9 @@
+[package]
+name = "slime-display-starter"
+version = "0.1.0"
+edition = "2021"
+description = "Cross-platform compact GUI launcher for SlimeDisplay Server (Windows & macOS)"
+publish = false
+
+[dependencies]
+eframe = { version = "0.29", default-features = true }

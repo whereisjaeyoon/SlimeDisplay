@@ -117,15 +117,35 @@ struct DeviceResponse {
     server_id: Uuid,
     protocol_version: &'static str,
     library_version: Option<u32>,
+    lan_ip: Option<String>,
+    http_port: u16,
+}
+
+fn detect_lan_ip() -> Option<String> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("8.8.8.8:80").ok()?;
+    let addr = socket.local_addr().ok()?;
+    if addr.ip().is_loopback() {
+        None
+    } else {
+        Some(addr.ip().to_string())
+    }
 }
 
 async fn device(State(state): State<AppState>) -> Json<DeviceResponse> {
     let library_version = state.display.lock().await.library_version();
+    let lan_ip = if state.config.http_addr.ip().is_unspecified() {
+        detect_lan_ip()
+    } else {
+        Some(state.config.http_addr.ip().to_string())
+    };
     Json(DeviceResponse {
         name: state.config.device_name.clone(),
         server_id: state.auth.server_id(),
         protocol_version: crate::PROTOCOL_VERSION,
         library_version,
+        lan_ip,
+        http_port: state.config.http_addr.port(),
     })
 }
 

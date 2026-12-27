@@ -1,5 +1,82 @@
 const $ = (id) => document.getElementById(id);
 
+const I18N = {
+  ko: {
+    sec_conn: "01 // 서버 연결",
+    sec_display: "02 // 디스플레이 제어",
+    sec_preview: "미리보기",
+    sec_log: "03 // 이벤트 로그",
+    lbl_server_url: "서버 주소",
+    lbl_token: "관리 토큰",
+    lbl_ice: "ICE 서버 (선택)",
+    lbl_jitter: "브라우저 지터 버퍼 목표",
+    jitter_hint: "지원 브라우저에 목표 지연을 요청합니다. 낮을수록 지연은 줄지만 프레임 손실이 늘 수 있습니다.",
+    btn_check: "서버 확인",
+    btn_connect: "WebRTC 연결",
+    btn_disconnect: "연결 해제",
+    lbl_device: "장치",
+    lbl_server_id: "서버 ID",
+    lbl_protocol: "프로토콜",
+    lbl_library: "라이브러리",
+    lbl_width: "너비",
+    lbl_height: "높이",
+    lbl_fps: "FPS",
+    btn_create: "생성",
+    btn_start_stream: "스트림 시작",
+    btn_stop_stream: "스트림 정지",
+    btn_fullscreen: "전체 화면",
+    btn_fullscreen_exit: "전체 화면 종료",
+    btn_clear_log: "지우기",
+    placeholder_wait: "서버에 연결하면 영상을 표시합니다.",
+    placeholder_frames: "영상 프레임을 기다리는 중…",
+    status_disconnected: "미연결",
+    status_checking: "확인 중",
+    status_server_ok: "서버 응답",
+    status_connecting: "연결 중",
+    status_connected: "연결됨",
+    status_failed: "연결 실패",
+    status_need_token: "토큰 필요",
+    status_error: "오류",
+  },
+  en: {
+    sec_conn: "01 // SERVER CONNECTION",
+    sec_display: "02 // DISPLAY CONTROL",
+    sec_preview: "PREVIEW",
+    sec_log: "03 // EVENT LOG",
+    lbl_server_url: "Server URL",
+    lbl_token: "Admin Token",
+    lbl_ice: "ICE Servers (Optional)",
+    lbl_jitter: "Browser Jitter Buffer Target",
+    jitter_hint: "Requests a target buffer delay on supported browsers. Lower reduces latency but may drop frames.",
+    btn_check: "Check Server",
+    btn_connect: "Connect WebRTC",
+    btn_disconnect: "Disconnect",
+    lbl_device: "Device",
+    lbl_server_id: "Server ID",
+    lbl_protocol: "Protocol",
+    lbl_library: "Library",
+    lbl_width: "Width",
+    lbl_height: "Height",
+    lbl_fps: "FPS",
+    btn_create: "Create",
+    btn_start_stream: "Start Stream",
+    btn_stop_stream: "Stop Stream",
+    btn_fullscreen: "Fullscreen",
+    btn_fullscreen_exit: "Exit Fullscreen",
+    btn_clear_log: "Clear",
+    placeholder_wait: "Connect to the server to view the stream.",
+    placeholder_frames: "Waiting for video frames…",
+    status_disconnected: "Disconnected",
+    status_checking: "Checking",
+    status_server_ok: "Server OK",
+    status_connecting: "Connecting",
+    status_connected: "Connected",
+    status_failed: "Failed",
+    status_need_token: "Token Required",
+    status_error: "Error",
+  },
+};
+
 let socket = null;
 let peer = null;
 let sessionId = null;
@@ -7,6 +84,8 @@ let pendingCandidates = [];
 let videoFrameTimeout = null;
 let receiverStatsInterval = null;
 let videoReceiver = null;
+let currentLang = localStorage.getItem("slimedisplay-lang") || "ko";
+let currentTheme = localStorage.getItem("slimedisplay-theme") || "dark";
 
 const ui = {
   serverUrl: $("server-url"),
@@ -22,12 +101,42 @@ const ui = {
   log: $("log"),
 };
 
+const queryParams = new URLSearchParams(location.search);
+const urlToken = queryParams.get("token");
 const defaultServerUrl =
   location.protocol.startsWith("http") && location.pathname.startsWith("/client")
     ? location.origin
     : ui.serverUrl.value;
 ui.serverUrl.value = localStorage.getItem("slimedisplay-server-url") || defaultServerUrl;
-ui.token.value = localStorage.getItem("slimedisplay-test-token") || "";
+ui.token.value = urlToken || localStorage.getItem("slimedisplay-test-token") || "";
+if (urlToken) {
+  localStorage.setItem("slimedisplay-test-token", urlToken);
+}
+
+function t(key) {
+  return I18N[currentLang][key] ?? key;
+}
+
+function applyTheme(theme) {
+  currentTheme = theme === "light" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", currentTheme);
+  localStorage.setItem("slimedisplay-theme", currentTheme);
+  $("theme-dark").classList.toggle("active", currentTheme === "dark");
+  $("theme-light").classList.toggle("active", currentTheme === "light");
+}
+
+function applyLang(lang) {
+  currentLang = lang === "en" ? "en" : "ko";
+  document.documentElement.lang = currentLang;
+  localStorage.setItem("slimedisplay-lang", currentLang);
+  $("lang-ko").classList.toggle("active", currentLang === "ko");
+  $("lang-en").classList.toggle("active", currentLang === "en");
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    el.textContent = t(el.dataset.i18n);
+  });
+  updateFullscreenButton();
+  if (!peer) setStatus(t("status_disconnected"));
+}
 
 function saveSettings() {
   localStorage.setItem("slimedisplay-server-url", ui.serverUrl.value.trim());
@@ -36,7 +145,7 @@ function saveSettings() {
 
 function normalizeServerUrl() {
   const value = ui.serverUrl.value.trim();
-  if (!value) throw new Error("서버 주소를 입력하세요.");
+  if (!value) throw new Error(currentLang === "ko" ? "서버 주소를 입력하세요." : "Enter server URL.");
   const url = new URL(value.includes("://") ? value : `http://${value}`);
   url.pathname = "";
   url.search = "";
@@ -60,7 +169,7 @@ async function api(path, options = {}) {
   if (options.body) headers.set("Content-Type", "application/json");
   if (options.auth) {
     const token = ui.token.value.trim();
-    if (!token) throw new Error("관리 토큰을 입력하세요.");
+    if (!token) throw new Error(currentLang === "ko" ? "관리 토큰을 입력하세요." : "Enter admin token.");
     headers.set("Authorization", `Bearer ${token}`);
   }
 
@@ -79,20 +188,20 @@ async function api(path, options = {}) {
 
 async function checkServer() {
   saveSettings();
-  setStatus("확인 중");
+  setStatus(t("status_checking"));
   try {
     await api("/api/health");
     const device = await api("/api/device");
     $("device-name").textContent = device.name;
     $("server-id").textContent = device.server_id;
     $("protocol-version").textContent = device.protocol_version;
-    $("library-version").textContent = device.library_version ?? "알 수 없음";
-    setStatus("서버 응답");
+    $("library-version").textContent = device.library_version ?? "—";
+    setStatus(t("status_server_ok"));
     await refreshDisplay();
-    log("서버 연결 확인 완료");
+    log(currentLang === "ko" ? "서버 연결 확인 완료" : "Server check OK");
   } catch (error) {
-    setStatus("연결 실패", "error");
-    log(`서버 확인 실패: ${error.message}`);
+    setStatus(t("status_failed"), "error");
+    log(`${currentLang === "ko" ? "서버 확인 실패" : "Server check failed"}: ${error.message}`);
   }
 }
 
@@ -101,7 +210,7 @@ async function refreshDisplay() {
     const status = await api("/api/display");
     let detail = status.state;
     if (status.info) {
-      detail += ` · ${status.info.width}x${status.info.height} · ${status.info.refresh_rate}Hz`;
+      detail += ` · ${status.info.width}×${status.info.height} · ${status.info.refresh_rate}Hz`;
     }
     $("display-status").textContent = detail;
   } catch (error) {
@@ -120,20 +229,20 @@ async function createDisplay() {
         fps: Number($("fps").value),
       }),
     });
-    $("display-status").textContent = `DisplayReady · ${display.width}x${display.height} · ${display.refresh_rate}Hz`;
-    log("가상 디스플레이 생성 완료");
+    $("display-status").textContent = `DisplayReady · ${display.width}×${display.height} · ${display.refresh_rate}Hz`;
+    log(currentLang === "ko" ? "가상 디스플레이 생성 완료" : "Virtual display created");
   } catch (error) {
-    log(`디스플레이 생성 실패: ${error.message}`);
+    log(`${currentLang === "ko" ? "디스플레이 생성 실패" : "Create display failed"}: ${error.message}`);
   }
 }
 
 async function controlStream(action) {
   try {
     await api(`/api/stream/${action}`, { method: "POST", auth: true });
-    log(`스트림 ${action === "start" ? "시작" : "정지"} 완료`);
+    log(`Stream ${action} OK`);
     await refreshDisplay();
   } catch (error) {
-    log(`스트림 ${action} 실패: ${error.message}`);
+    log(`Stream ${action} failed: ${error.message}`);
   }
 }
 
@@ -165,46 +274,46 @@ function closeSession(sendClose = true) {
   clearInterval(receiverStatsInterval);
   receiverStatsInterval = null;
   videoReceiver = null;
-  ui.receiverStats.textContent = "브라우저 수신 통계를 기다리는 중…";
+  ui.receiverStats.textContent = "—";
   ui.video.srcObject = null;
   ui.placeholder.hidden = false;
-  ui.placeholder.firstElementChild.textContent = "서버에 연결하면 영상을 표시합니다.";
-  $("session-id").textContent = "세션 없음";
+  ui.placeholder.firstElementChild.textContent = t("placeholder_wait");
+  $("session-id").textContent = "—";
   $("disconnect").disabled = true;
   $("connect").disabled = false;
-  setStatus("미연결");
+  setStatus(t("status_disconnected"));
 }
 
 function disconnect() {
   closeSession(true);
   socket?.close();
   socket = null;
-  log("연결 해제");
+  log(currentLang === "ko" ? "연결 해제" : "Disconnected");
 }
 
 async function connect() {
   saveSettings();
   const token = ui.token.value.trim();
   if (!token) {
-    setStatus("토큰 필요", "error");
-    log("시그널링 토큰을 입력하세요.");
+    setStatus(t("status_need_token"), "error");
+    log(currentLang === "ko" ? "시그널링 토큰을 입력하세요." : "Enter signaling token.");
     return;
   }
 
   closeSession(false);
-  setStatus("연결 중");
+  setStatus(t("status_connecting"));
   $("connect").disabled = true;
 
   socket = new WebSocket(signalingUrl());
 
   socket.onopen = () => {
-    log("시그널링 연결 성공");
+    log(currentLang === "ko" ? "시그널링 연결 성공" : "Signaling connected");
     socket.send(JSON.stringify({ type: "session-create" }));
   };
 
   socket.onerror = () => {
-    setStatus("연결 실패", "error");
-    log("시그널링 WebSocket 오류");
+    setStatus(t("status_failed"), "error");
+    log(currentLang === "ko" ? "시그널링 WebSocket 오류" : "Signaling WebSocket error");
   };
 
   socket.onclose = () => {
@@ -216,12 +325,12 @@ async function connect() {
     try {
       message = JSON.parse(event.data);
     } catch (error) {
-      log(`잘못된 시그널링 응답: ${error.message}`);
+      log(`Invalid signaling JSON: ${error.message}`);
       return;
     }
 
     if (message.type === "error") {
-      setStatus("오류", "error");
+      setStatus(t("status_error"), "error");
       log(message.message);
       return;
     }
@@ -237,9 +346,9 @@ async function connect() {
     if (message.type === "answer") {
       try {
         await peer.setRemoteDescription({ type: "answer", sdp: message.sdp });
-        log("WebRTC SDP answer 적용 완료");
+        log("WebRTC SDP answer applied");
       } catch (error) {
-        log(`Answer 적용 실패: ${error.message}`);
+        log(`Answer failed: ${error.message}`);
       }
     }
   };
@@ -247,16 +356,12 @@ async function connect() {
 
 function configureJitterBuffer(receiver) {
   const targetMs = Number(ui.jitterBufferTarget.value);
-  if (!("jitterBufferTarget" in receiver)) {
-    log("이 브라우저는 jitterBufferTarget을 지원하지 않아 기본 버퍼 설정을 사용합니다.");
-    return;
-  }
-
+  if (!("jitterBufferTarget" in receiver)) return;
   try {
     receiver.jitterBufferTarget = targetMs;
-    log(`브라우저 지터 버퍼 목표를 ${targetMs} ms로 설정했습니다.`);
+    log(`jitterBufferTarget = ${targetMs} ms`);
   } catch (error) {
-    log(`지터 버퍼 목표 설정 실패: ${error.message}`);
+    log(`jitterBufferTarget failed: ${error.message}`);
   }
 }
 
@@ -271,9 +376,7 @@ function intervalAverageDelayMs(totalDelaySeconds, emittedCount, previousDelay, 
     !Number.isFinite(emittedCount) ||
     !Number.isFinite(previousDelay) ||
     !Number.isFinite(previousCount)
-  ) {
-    return "—";
-  }
+  ) return "—";
   const intervalFrames = emittedCount - previousCount;
   if (intervalFrames <= 0) return "—";
   return `${((totalDelaySeconds - previousDelay) / intervalFrames * 1000).toFixed(0)} ms`;
@@ -285,9 +388,7 @@ function intervalMbps(bytesReceived, timestamp, previousBytes, previousTimestamp
     !Number.isFinite(timestamp) ||
     !Number.isFinite(previousBytes) ||
     !Number.isFinite(previousTimestamp)
-  ) {
-    return "—";
-  }
+  ) return "—";
   const elapsedMs = timestamp - previousTimestamp;
   const receivedBytes = bytesReceived - previousBytes;
   if (elapsedMs <= 0 || receivedBytes < 0) return "—";
@@ -307,16 +408,13 @@ function startReceiverStats() {
 
       let inboundVideo = null;
       report.forEach((stat) => {
-        if (
-          stat.type === "inbound-rtp" &&
-          (stat.kind === "video" || stat.mediaType === "video")
-        ) {
+        if (stat.type === "inbound-rtp" && (stat.kind === "video" || stat.mediaType === "video")) {
           inboundVideo = stat;
         }
       });
 
       if (!inboundVideo) {
-        ui.receiverStats.textContent = "브라우저 수신 통계를 기다리는 중…";
+        ui.receiverStats.textContent = "—";
         return;
       }
 
@@ -331,39 +429,23 @@ function startReceiverStats() {
         bytesReceived: inboundVideo.bytesReceived,
         timestamp: inboundVideo.timestamp,
       };
-      const fps = Number.isFinite(inboundVideo.framesPerSecond)
-        ? inboundVideo.framesPerSecond.toFixed(1)
-        : "—";
-      const jitter = Number.isFinite(inboundVideo.jitter)
-        ? `${(inboundVideo.jitter * 1000).toFixed(0)} ms`
-        : "—";
+      const fps = Number.isFinite(inboundVideo.framesPerSecond) ? inboundVideo.framesPerSecond.toFixed(1) : "—";
+      const jitter = Number.isFinite(inboundVideo.jitter) ? `${(inboundVideo.jitter * 1000).toFixed(0)} ms` : "—";
       ui.receiverStats.textContent = [
-        `수신 ${fps} FPS`,
-        `지터 버퍼 1초 평균 ${intervalAverageDelayMs(
-          currentStats.jitterBufferDelay,
-          emitted,
-          previousStats?.jitterBufferDelay,
-          previousStats?.emitted,
-        )}`,
-        `목표 평균 ${averageDelayMs(currentStats.jitterBufferTargetDelay, emitted)}`,
-        `최소 평균 ${averageDelayMs(currentStats.jitterBufferMinimumDelay, emitted)}`,
-        `네트워크 지터 ${jitter}`,
-        `수신 ${intervalMbps(
-          currentStats.bytesReceived,
-          currentStats.timestamp,
-          previousStats?.bytesReceived,
-          previousStats?.timestamp,
-        )}`,
-        `손실 ${inboundVideo.packetsLost ?? "—"}`,
-        `디코드 ${inboundVideo.framesDecoded ?? "—"}`,
-        `드롭 ${inboundVideo.framesDropped ?? "—"}`,
-        `멈춤 ${inboundVideo.freezeCount ?? "—"}`,
+        `${fps} FPS`,
+        `JB 1s ${intervalAverageDelayMs(currentStats.jitterBufferDelay, emitted, previousStats?.jitterBufferDelay, previousStats?.emitted)}`,
+        `Target ${averageDelayMs(currentStats.jitterBufferTargetDelay, emitted)}`,
+        `Min ${averageDelayMs(currentStats.jitterBufferMinimumDelay, emitted)}`,
+        `Jitter ${jitter}`,
+        `${intervalMbps(currentStats.bytesReceived, currentStats.timestamp, previousStats?.bytesReceived, previousStats?.timestamp)}`,
+        `Lost ${inboundVideo.packetsLost ?? "—"}`,
+        `Decoded ${inboundVideo.framesDecoded ?? "—"}`,
+        `Dropped ${inboundVideo.framesDropped ?? "—"}`,
+        `Freeze ${inboundVideo.freezeCount ?? "—"}`,
       ].join(" · ");
       previousStats = currentStats;
     } catch (error) {
       if (peer !== activePeer) return;
-      ui.receiverStats.textContent = `수신 통계 조회 실패: ${error.message}`;
-      log(`WebRTC 수신 통계 조회 실패: ${error.message}`);
       clearInterval(receiverStatsInterval);
       receiverStatsInterval = null;
     }
@@ -382,13 +464,11 @@ async function createOffer() {
     startReceiverStats();
     ui.video.srcObject = event.streams[0] || new MediaStream(event.track ? [event.track] : []);
     ui.placeholder.hidden = false;
-    ui.placeholder.firstElementChild.textContent = "영상 프레임을 기다리는 중…";
+    ui.placeholder.firstElementChild.textContent = t("placeholder_frames");
     clearTimeout(videoFrameTimeout);
     videoFrameTimeout = setTimeout(() => {
       if (ui.video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
-        ui.placeholder.firstElementChild.textContent =
-          "영상 프레임이 없습니다. 서버의 화면 기록 권한과 스트림 상태를 확인하세요.";
-        log("영상 트랙은 연결됐지만 프레임을 받지 못했습니다.");
+        log(currentLang === "ko" ? "영상 프레임을 받지 못했습니다." : "Timed out waiting for video frames.");
       }
     }, 5000);
   };
@@ -397,7 +477,7 @@ async function createOffer() {
     clearTimeout(videoFrameTimeout);
     videoFrameTimeout = null;
     ui.placeholder.hidden = true;
-    log("첫 영상 프레임 수신");
+    log(currentLang === "ko" ? "첫 영상 프레임 수신" : "First video frame received");
   };
 
   peer.onicecandidate = (event) => {
@@ -418,8 +498,8 @@ async function createOffer() {
 
   peer.onconnectionstatechange = () => {
     const state = peer.connectionState;
-    log(`WebRTC 상태: ${state}`);
-    if (state === "connected") setStatus("연결됨", "connected");
+    log(`WebRTC: ${state}`);
+    if (state === "connected") setStatus(t("status_connected"), "connected");
     if (state === "failed" || state === "disconnected") setStatus(state, "error");
   };
 
@@ -434,6 +514,35 @@ async function createOffer() {
   }));
 }
 
+function fullscreenElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
+
+async function toggleFullscreen() {
+  try {
+    if (fullscreenElement()) {
+      if (document.exitFullscreen) await document.exitFullscreen();
+      else if (document.webkitExitFullscreen) await document.webkitExitFullscreen();
+      return;
+    }
+    if (ui.viewer.requestFullscreen) await ui.viewer.requestFullscreen();
+    else if (ui.viewer.webkitRequestFullscreen) await ui.viewer.webkitRequestFullscreen();
+  } catch (error) {
+    log(`Fullscreen failed: ${error.message}`);
+  }
+}
+
+function updateFullscreenButton() {
+  const active = Boolean(fullscreenElement());
+  ui.fullscreen.textContent = active ? t("btn_fullscreen_exit") : t("btn_fullscreen");
+}
+
+$("theme-dark").onclick = () => applyTheme("dark");
+$("theme-light").onclick = () => applyTheme("light");
+$("lang-ko").onclick = () => applyLang("ko");
+$("lang-en").onclick = () => applyLang("en");
+$("clear-log").onclick = () => { ui.log.textContent = ""; };
+
 $("check-server").onclick = checkServer;
 $("connect").onclick = connect;
 $("disconnect").onclick = disconnect;
@@ -443,46 +552,11 @@ $("stop-stream").onclick = () => controlStream("stop");
 ui.jitterBufferTarget.onchange = () => {
   if (videoReceiver) configureJitterBuffer(videoReceiver);
 };
-
-function fullscreenElement() {
-  return document.fullscreenElement || document.webkitFullscreenElement || null;
-}
-
-async function toggleFullscreen() {
-  try {
-    if (fullscreenElement()) {
-      if (document.exitFullscreen) {
-        await document.exitFullscreen();
-      } else if (document.webkitExitFullscreen) {
-        document.webkitExitFullscreen();
-      }
-      return;
-    }
-
-    if (ui.viewer.requestFullscreen) {
-      await ui.viewer.requestFullscreen();
-    } else if (ui.viewer.webkitRequestFullscreen) {
-      ui.viewer.webkitRequestFullscreen();
-    } else {
-      throw new Error("이 브라우저는 전체 화면을 지원하지 않습니다.");
-    }
-  } catch (error) {
-    log(`전체 화면 전환 실패: ${error.message}`);
-  }
-}
-
-function updateFullscreenButton() {
-  const active = Boolean(fullscreenElement());
-  ui.fullscreen.textContent = active ? "전체 화면 종료" : "전체 화면";
-  ui.fullscreen.setAttribute(
-    "aria-label",
-    active ? "전체 화면 종료" : "전체 화면으로 보기",
-  );
-}
-
 ui.fullscreen.onclick = toggleFullscreen;
 ui.video.ondblclick = toggleFullscreen;
 document.addEventListener("fullscreenchange", updateFullscreenButton);
 document.addEventListener("webkitfullscreenchange", updateFullscreenButton);
 
+applyTheme(currentTheme);
+applyLang(currentLang);
 checkServer();

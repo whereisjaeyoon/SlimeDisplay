@@ -69,7 +69,21 @@ Inno Setup 또는 WiX Toolset으로 인스톨러를 구성할 때 다음 작업�
 
 ---
 
-## 5. GitHub Releases 자동화 권장 흐름
+## 5. GUI 런처 — Windows / macOS (추후 구현 예정)
+
+터미널에서 환경 변수를 직접 입력하지 않고 바로 서버를 실행할 수 있는 간단한 크로스플랫폼 실행기(Launcher)를 추가할 예정입니다.
+
+- **공통 입력 항목**: 포트 번호(기본 `8080`), 관리 토큰/비밀번호(`SLIMEDISPLAY_TOKEN`)
+- **공통 동작**:
+  - 입력값으로 `SLIMEDISPLAY_HTTP_ADDR`, `SLIMEDISPLAY_TOKEN`을 설정해 `slime-display-server` 실행/중지
+  - 실행 중인 관리 콘솔(`http://localhost:<port>/`) 바로 열기 버튼 제공
+- **플랫폼별 고려 사항**:
+  - **Windows**: 필요 시 관리자 권한(UAC) 상승 실행 (VDD 활성화/비활성화 제어용)
+  - **macOS**: `.app` 번들 형태로 패키징 시 화면 및 시스템 오디오 녹음 권한 요청이 런처 앱 단위로 깔끔하게 동작하도록 구성
+
+---
+
+## 6. GitHub Releases 자동화 권장 흐름
 
 - `v*` 태그(예: `v0.1.0`) 푸시 시 GitHub Actions(`windows-latest`, `macos-latest`)에서 각각 Release 빌드를 수행합니다.
 - 플랫폼별 아카이브(`SlimeDisplay-windows-x64.zip`, `SlimeDisplay-macos-arm64.tar.gz`)를 생성해 GitHub Release 에셋으로 자동 업로드합니다.
