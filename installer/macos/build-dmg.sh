@@ -86,6 +86,28 @@ else
 
   cp "$MAC_CORE_SRC/Public/slimedisplay.h" "$FW_VER/Headers/"
   cp "$MAC_CORE_SRC/Public/slimedisplay_types.h" "$FW_VER/Headers/"
+  cat > "$FW_VER/Resources/Info.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>SlimeDisplay_mac_core</string>
+  <key>CFBundleIdentifier</key>
+  <string>kcu.SlimeDisplay-mac</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>SlimeDisplay_mac_core</string>
+  <key>CFBundlePackageType</key>
+  <string>FMWK</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+</dict>
+</plist>
+EOF
   ln -s A "$FW_ROOT/Versions/Current"
   ln -s Versions/Current/SlimeDisplay_mac_core "$FW_ROOT/SlimeDisplay_mac_core"
   ln -s Versions/Current/Headers "$FW_ROOT/Headers"
@@ -118,6 +140,8 @@ iconutil -c icns "$ICONSET" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
 rm -rf "$ICONSET"
 
 install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP_DIR/Contents/MacOS/slime-display-server" 2>/dev/null || true
+codesign --force --sign - "$APP_DIR/Contents/Frameworks/SlimeDisplay_mac_core.framework/Versions/A/SlimeDisplay_mac_core"
+codesign --force --sign - "$APP_DIR/Contents/MacOS/slime-display-server"
 codesign --force --deep --sign - "$APP_DIR"
 
 DMG_STAGE="$DIST_MAC/dmg-stage"
