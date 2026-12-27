@@ -106,7 +106,19 @@ cp "$REPO_ROOT/SlimeDisplay-server/target/release/slime-display-server" "$APP_DI
 cp -R "$FRAMEWORK_DIR/SlimeDisplay_mac_core.framework" "$APP_DIR/Contents/Frameworks/"
 cp "$SCRIPT_DIR/Info.plist" "$APP_DIR/Contents/Info.plist"
 
+ICONSET="$DIST_MAC/AppIcon.iconset"
+rm -rf "$ICONSET"
+mkdir -p "$ICONSET"
+for size in 16 32 128 256 512; do
+  sips -z "$size" "$size" "$REPO_ROOT/SlimeDisplay-starter/assets/logo.png" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+  double=$((size * 2))
+  sips -z "$double" "$double" "$REPO_ROOT/SlimeDisplay-starter/assets/logo.png" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
+rm -rf "$ICONSET"
+
 install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP_DIR/Contents/MacOS/slime-display-server" 2>/dev/null || true
+codesign --force --deep --sign - "$APP_DIR"
 
 DMG_STAGE="$DIST_MAC/dmg-stage"
 rm -rf "$DMG_STAGE"
