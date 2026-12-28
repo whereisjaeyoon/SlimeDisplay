@@ -35,6 +35,13 @@ private:
     };
 
     void run(uint32_t width, uint32_t height, uint32_t fps);
+    long run_encode_loop(
+        void* transformPtr,
+        bool is_async,
+        uint32_t width,
+        uint32_t height,
+        uint32_t fps,
+        uint64_t& encoded_frame_count);
     void signal_start(SD_Result result);
 
     std::atomic<bool> running_{false};

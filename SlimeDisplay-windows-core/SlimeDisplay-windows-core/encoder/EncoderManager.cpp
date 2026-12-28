@@ -46,6 +46,43 @@ bool FrameTraceEnabled()
     return enabled;
 }
 
+bool ForceSoftwareEncoderEnabled()
+{
+    static const bool enabled = [] {
+        wchar_t value[8]{};
+        const DWORD length = GetEnvironmentVariableW(
+            L"SLIMEDISPLAY_FORCE_SW_ENCODER",
+            value,
+            static_cast<DWORD>(sizeof(value) / sizeof(value[0])));
+        return length > 0 && value[0] != L'0';
+    }();
+    return enabled;
+}
+
+bool ForceSafeHardwareEncoderEnabled()
+{
+    static const bool enabled = [] {
+        wchar_t value[8]{};
+        const DWORD length = GetEnvironmentVariableW(
+            L"SLIMEDISPLAY_FORCE_SAFE_HW_ENCODER",
+            value,
+            static_cast<DWORD>(sizeof(value) / sizeof(value[0])));
+        return length > 0 && value[0] != L'0';
+    }();
+    return enabled;
+}
+
+void LogHResult(const wchar_t* prefix, HRESULT hr)
+{
+    wchar_t message[256]{};
+    swprintf_s(
+        message,
+        L"%ls (hr=0x%08lX)\n",
+        prefix,
+        static_cast<unsigned long>(hr));
+    OutputDebugStringW(message);
+}
+
 HRESULT SubmitInput(
     IMFTransform* transform,
     IMFSample* inputSample,
@@ -128,12 +165,55 @@ HRESULT CreateVideoType(
     return hr;
 }
 
+void ApplyCodecSettings(
+    IMFTransform* transform,
+    uint32_t fps,
+    UINT32 maxBitRate,
+    bool safeMode)
+{
+    ComPtr<ICodecAPI> codecApi;
+    if (FAILED(transform->QueryInterface(
+            __uuidof(ICodecAPI),
+            reinterpret_cast<void**>(codecApi.GetAddressOf())))) {
+        OutputDebugStringW(
+            L"SlimeDisplay: encoder does not expose ICodecAPI; keyframe interval is unchanged.\n");
+        return;
+    }
+
+    VARIANT value{};
+    value.vt = VT_BOOL;
+    value.boolVal = VARIANT_TRUE;
+    codecApi->SetValue(&kLowLatencyCodecProperty, &value);
+
+    value.vt = VT_UI4;
+    value.ulVal = 0;
+    codecApi->SetValue(&kBFrameCountCodecProperty, &value);
+    if (!safeMode) {
+        // 0 optimizes for encoding speed / low latency (100 favors quality).
+        value.ulVal = 0;
+        codecApi->SetValue(&kQualityVsSpeedCodecProperty, &value);
+        value.ulVal = eAVEncCommonRateControlMode_LowDelayVBR;
+        codecApi->SetValue(&kRateControlModeCodecProperty, &value);
+        value.ulVal = maxBitRate;
+        codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &value);
+    }
+    value.ulVal = (std::max)(fps * 2, 1u);
+    const HRESULT keyframeIntervalResult = codecApi->SetValue(
+        &CODECAPI_AVEncVideoMaxKeyframeDistance,
+        &value);
+    if (FAILED(keyframeIntervalResult)) {
+        OutputDebugStringW(
+            L"SlimeDisplay: encoder did not accept the maximum keyframe interval.\n");
+    }
+}
+
 HRESULT ConfigureTransform(
     IMFTransform* transform,
     IMFDXGIDeviceManager* deviceManager,
     uint32_t width,
     uint32_t height,
     uint32_t fps,
+    bool safeMode,
     bool& isAsync)
 {
     ComPtr<IMFAttributes> attributes;
@@ -160,6 +240,12 @@ HRESULT ConfigureTransform(
 
     constexpr UINT32 kAverageBitRate = 10000000;
     constexpr UINT32 kMaxBitRate = kAverageBitRate * 3 / 2;
+
+    // Set low-latency and B-frame properties before SetOutputType/SetInputType
+    // so software MFTs (like MSH264EncoderMFT) disable internal frame buffering.
+    if (SUCCEEDED(hr)) {
+        ApplyCodecSettings(transform, fps, kMaxBitRate, safeMode);
+    }
 
     ComPtr<IMFMediaType> outputType;
     if (SUCCEEDED(hr)) {
@@ -206,36 +292,7 @@ HRESULT ConfigureTransform(
         hr = transform->SetInputType(0, inputType.Get(), 0);
     }
     if (SUCCEEDED(hr)) {
-        ComPtr<ICodecAPI> codecApi;
-        if (SUCCEEDED(transform->QueryInterface(
-                __uuidof(ICodecAPI),
-                reinterpret_cast<void**>(codecApi.GetAddressOf())))) {
-            VARIANT value{};
-            value.vt = VT_BOOL;
-            value.boolVal = VARIANT_TRUE;
-            codecApi->SetValue(&kLowLatencyCodecProperty, &value);
-            value.vt = VT_UI4;
-            value.ulVal = 0;
-            codecApi->SetValue(&kBFrameCountCodecProperty, &value);
-            // 0 optimizes for encoding speed / low latency (100 favors quality).
-            value.ulVal = 0;
-            codecApi->SetValue(&kQualityVsSpeedCodecProperty, &value);
-            value.ulVal = eAVEncCommonRateControlMode_LowDelayVBR;
-            codecApi->SetValue(&kRateControlModeCodecProperty, &value);
-            value.ulVal = kMaxBitRate;
-            codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &value);
-            value.ulVal = (std::max)(fps * 2, 1u);
-            const HRESULT keyframeIntervalResult = codecApi->SetValue(
-                &CODECAPI_AVEncVideoMaxKeyframeDistance,
-                &value);
-            if (FAILED(keyframeIntervalResult)) {
-                OutputDebugStringW(
-                    L"SlimeDisplay: encoder did not accept the maximum keyframe interval.\n");
-            }
-        } else {
-            OutputDebugStringW(
-                L"SlimeDisplay: encoder does not expose ICodecAPI; keyframe interval is unchanged.\n");
-        }
+        ApplyCodecSettings(transform, fps, kMaxBitRate, safeMode);
     }
     return hr;
 }
@@ -244,10 +301,14 @@ HRESULT CreateEncoder(
     uint32_t width,
     uint32_t height,
     uint32_t fps,
+    bool allowHardware,
+    bool safeHardwareMode,
     IMFDXGIDeviceManager* deviceManager,
     ComPtr<IMFTransform>& transform,
-    bool& isAsync)
+    bool& isAsync,
+    bool& usedHardware)
 {
+    usedHardware = false;
     MFT_REGISTER_TYPE_INFO inputInfo{MFMediaType_Video, MFVideoFormat_NV12};
     MFT_REGISTER_TYPE_INFO outputInfo{MFMediaType_Video, MFVideoFormat_H264};
     const UINT32 flags[] = {
@@ -257,8 +318,12 @@ HRESULT CreateEncoder(
     };
 
     for (UINT32 enumerationFlags : flags) {
-        if ((enumerationFlags & MFT_ENUM_FLAG_HARDWARE) != 0 &&
-            deviceManager == nullptr) {
+        const bool isHardwarePass =
+            (enumerationFlags & MFT_ENUM_FLAG_HARDWARE) != 0;
+        if (isHardwarePass && !allowHardware) {
+            continue;
+        }
+        if (isHardwarePass && !safeHardwareMode && deviceManager == nullptr) {
             continue;
         }
         IMFActivate** activations = nullptr;
@@ -282,17 +347,23 @@ HRESULT CreateEncoder(
             if (SUCCEEDED(hr)) {
                 hr = ConfigureTransform(
                     candidate.Get(),
-                    enumerationFlags & MFT_ENUM_FLAG_HARDWARE
+                    (isHardwarePass && !safeHardwareMode)
                         ? deviceManager
                         : nullptr,
                     width,
                     height,
                     fps,
+                    isHardwarePass && safeHardwareMode,
                     candidateIsAsync);
             }
             if (SUCCEEDED(hr)) {
                 transform = std::move(candidate);
                 isAsync = candidateIsAsync;
+                usedHardware = isHardwarePass;
+                OutputDebugStringW(
+                    usedHardware
+                        ? L"EncoderManager: selected hardware H.264 MFT.\n"
+                        : L"EncoderManager: selected software H.264 MFT.\n");
                 for (UINT32 remaining = index; remaining < activationCount;
                      ++remaining) {
                     activations[remaining]->Release();
@@ -466,7 +537,8 @@ HRESULT DrainOutput(
     uint32_t fps,
     std::map<int64_t, EncodeTiming>& encodeTimings,
     SD_EncodedFrameCallback callback,
-    void* userData)
+    void* userData,
+    uint64_t& encodedFrameCount)
 {
     MFT_OUTPUT_STREAM_INFO streamInfo{};
     HRESULT hr = transform->GetOutputStreamInfo(0, &streamInfo);
@@ -507,25 +579,39 @@ HRESULT DrainOutput(
             return S_OK;
         }
         if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
-            ComPtr<IMFMediaType> availableType;
+            bool updatedOutputType = false;
             for (DWORD typeIndex = 0;; ++typeIndex) {
+                ComPtr<IMFMediaType> availableType;
                 hr = transform->GetOutputAvailableType(
                     0,
                     typeIndex,
                     &availableType);
                 if (FAILED(hr)) {
-                    return hr;
-                }
-                GUID subtype{};
-                hr = availableType->GetGUID(MF_MT_SUBTYPE, &subtype);
-                if (SUCCEEDED(hr) && subtype == MFVideoFormat_H264) {
-                    hr = transform->SetOutputType(0, availableType.Get(), 0);
                     break;
                 }
-                availableType.Reset();
+                GUID subtype{};
+                if (SUCCEEDED(availableType->GetGUID(MF_MT_SUBTYPE, &subtype)) &&
+                    subtype == MFVideoFormat_H264) {
+                    UINT64 frameSize = 0;
+                    if (FAILED(availableType->GetUINT64(MF_MT_FRAME_SIZE, &frameSize))) {
+                        availableType->SetUINT64(
+                            MF_MT_FRAME_SIZE,
+                            Pack2UINT32AsUINT64(width, height));
+                    }
+                    UINT64 frameRate = 0;
+                    if (FAILED(availableType->GetUINT64(MF_MT_FRAME_RATE, &frameRate))) {
+                        availableType->SetUINT64(
+                            MF_MT_FRAME_RATE,
+                            Pack2UINT32AsUINT64(fps, 1));
+                    }
+                    if (SUCCEEDED(transform->SetOutputType(0, availableType.Get(), 0))) {
+                        updatedOutputType = true;
+                        break;
+                    }
+                }
             }
-            if (FAILED(hr)) {
-                return hr;
+            if (!updatedOutputType) {
+                return FAILED(hr) ? hr : MF_E_INVALIDMEDIATYPE;
             }
             hr = transform->GetOutputStreamInfo(0, &streamInfo);
             if (FAILED(hr)) {
@@ -614,6 +700,7 @@ HRESULT DrainOutput(
                     sampleTime,
                     cleanPoint ? 1 : 0,
                     userData);
+                ++encodedFrameCount;
             } catch (...) {
                 OutputDebugStringW(
                     L"EncoderManager: encoded-frame callback threw an exception.\n");
@@ -782,16 +869,24 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
     ComPtr<IMFTransform> transform;
     ComPtr<IMFDXGIDeviceManager> deviceManager;
     bool isAsync = false;
-    if (FAILED(CreateDxgiDeviceManager(deviceManager))) {
+    bool usedHardware = false;
+    const bool allowHardware = !ForceSoftwareEncoderEnabled();
+    const bool forceSafeHardware = ForceSafeHardwareEncoderEnabled();
+    if (allowHardware &&
+        !forceSafeHardware &&
+        FAILED(CreateDxgiDeviceManager(deviceManager))) {
         deviceManager.Reset();
     }
     hr = CreateEncoder(
         width,
         height,
         fps,
-        deviceManager.Get(),
+        allowHardware,
+        forceSafeHardware,
+        forceSafeHardware ? nullptr : deviceManager.Get(),
         transform,
-        isAsync);
+        isAsync,
+        usedHardware);
     if (SUCCEEDED(hr)) {
         hr = transform->ProcessMessage(
             MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
@@ -804,6 +899,7 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
     }
 
     if (FAILED(hr)) {
+        LogHResult(L"EncoderManager: failed to initialize MFT", hr);
         running_ = false;
         signal_start(ToResult(hr));
         transform.Reset();
@@ -816,10 +912,138 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
     }
     signal_start(SD_SUCCESS);
 
+    uint64_t encodedFrameCount = 0;
+    hr = run_encode_loop(
+        transform.Get(),
+        isAsync,
+        width,
+        height,
+        fps,
+        encodedFrameCount);
+
+    // If a hardware MFT accepted configuration but failed before emitting any
+    // frame (e.g. Intel QSV MFT rejecting D3D_MANAGER or LowDelayVBR), first
+    // retry the hardware MFT in safe mode (without D3D_MANAGER / rate overrides),
+    // then fall back to software MFT only if hardware still fails.
+    if (FAILED(hr) && usedHardware && encodedFrameCount == 0 && running_) {
+        LogHResult(
+            L"EncoderManager: hardware MFT failed before output; retrying hardware MFT in safe mode",
+            hr);
+        transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+        transform.Reset();
+        deviceManager.Reset();
+        isAsync = false;
+        usedHardware = false;
+        hr = CreateEncoder(
+            width,
+            height,
+            fps,
+            true,
+            true,
+            nullptr,
+            transform,
+            isAsync,
+            usedHardware);
+        if (SUCCEEDED(hr) && usedHardware) {
+            if (SUCCEEDED(hr)) {
+                hr = transform->ProcessMessage(
+                    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+                    0);
+            }
+            if (SUCCEEDED(hr)) {
+                hr = transform->ProcessMessage(
+                    MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+                    0);
+            }
+            if (SUCCEEDED(hr)) {
+                hr = run_encode_loop(
+                    transform.Get(),
+                    isAsync,
+                    width,
+                    height,
+                    fps,
+                    encodedFrameCount);
+            }
+        } else {
+            hr = E_FAIL;
+        }
+    }
+
+    if (FAILED(hr) && usedHardware && encodedFrameCount == 0 && running_) {
+        LogHResult(
+            L"EncoderManager: safe hardware MFT failed before output; falling back to software MFT",
+            hr);
+        if (transform) {
+            transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            transform.Reset();
+        }
+        isAsync = false;
+        usedHardware = false;
+        hr = CreateEncoder(
+            width,
+            height,
+            fps,
+            false,
+            false,
+            nullptr,
+            transform,
+            isAsync,
+            usedHardware);
+        if (SUCCEEDED(hr)) {
+            hr = transform->ProcessMessage(
+                MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+                0);
+        }
+        if (SUCCEEDED(hr)) {
+            hr = transform->ProcessMessage(
+                MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+                0);
+        }
+        if (SUCCEEDED(hr)) {
+            hr = run_encode_loop(
+                transform.Get(),
+                isAsync,
+                width,
+                height,
+                fps,
+                encodedFrameCount);
+        }
+    }
+
+    if (FAILED(hr)) {
+        LogHResult(
+            L"EncoderManager: Media Foundation frame processing failed",
+            hr);
+        last_result_ = SD_ERROR_ENCODING;
+        running_ = false;
+        std::lock_guard<std::mutex> lock(mutex_);
+        frames_.clear();
+    }
+    if (transform) {
+        transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+        transform.Reset();
+    }
+    deviceManager.Reset();
+    MFShutdown();
+    if (uninitializeCom) {
+        CoUninitialize();
+    }
+}
+
+long EncoderManager::run_encode_loop(
+    void* transformPtr,
+    bool isAsync,
+    uint32_t width,
+    uint32_t height,
+    uint32_t fps,
+    uint64_t& encodedFrameCount)
+{
+    auto* transform = static_cast<IMFTransform*>(transformPtr);
+    HRESULT hr = S_OK;
     std::map<int64_t, EncodeTiming> encodeTimings;
     if (isAsync) {
         ComPtr<IMFMediaEventGenerator> eventGenerator;
-        hr = transform.As(&eventGenerator);
+        hr = transform->QueryInterface(IID_PPV_ARGS(&eventGenerator));
         bool needInput = false;
         bool drainSent = false;
         bool drainComplete = false;
@@ -856,14 +1080,16 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
                         userData = callback_user_data_;
                     }
                     hr = DrainOutput(
-                        transform.Get(),
+                        transform,
                         width,
                         height,
                         fps,
                         encodeTimings,
                         callback,
-                        userData);
+                        userData,
+                        encodedFrameCount);
                     if (FAILED(hr)) {
+                        LogHResult(L"EncoderManager: async DrainOutput failed", hr);
                         break;
                     }
                 } else if (eventType == METransformDrainComplete) {
@@ -874,6 +1100,7 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
                     if (SUCCEEDED(hr)) {
                         hr = eventStatus;
                     }
+                    LogHResult(L"EncoderManager: async MFT MEError", hr);
                     break;
                 }
             }
@@ -908,7 +1135,7 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
                     std::chrono::system_clock::now();
                 if (SUCCEEDED(hr)) {
                     hr = SubmitInput(
-                        transform.Get(),
+                        transform,
                         inputSample.Get(),
                         frame.presentation_time);
                     if (SUCCEEDED(hr)) {
@@ -987,7 +1214,7 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
                 const auto encodeStartedWallClock =
                     std::chrono::system_clock::now();
                 hr = SubmitInput(
-                    transform.Get(),
+                    transform,
                     inputSample.Get(),
                     frame.presentation_time);
                 if (SUCCEEDED(hr)) {
@@ -1009,19 +1236,20 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
                     userData = callback_user_data_;
                 }
                 hr = DrainOutput(
-                    transform.Get(),
+                    transform,
                     width,
                     height,
                     fps,
                     encodeTimings,
                     callback,
-                    userData);
+                    userData,
+                    encodedFrameCount);
                 if (SUCCEEDED(hr)) {
                     const auto encodeStartedAt = std::chrono::steady_clock::now();
                     const auto encodeStartedWallClock =
                         std::chrono::system_clock::now();
                     hr = SubmitInput(
-                        transform.Get(),
+                        transform,
                         inputSample.Get(),
                         frame.presentation_time);
                     if (SUCCEEDED(hr)) {
@@ -1044,57 +1272,45 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
                     userData = callback_user_data_;
                 }
                 hr = DrainOutput(
-                    transform.Get(),
+                    transform,
                     width,
                     height,
                     fps,
                     encodeTimings,
                     callback,
-                    userData);
+                    userData,
+                    encodedFrameCount);
             }
             if (FAILED(hr)) {
-                OutputDebugStringW(
-                    L"EncoderManager: Media Foundation frame processing failed.\n");
-                last_result_ = SD_ERROR_ENCODING;
-                running_ = false;
-                std::lock_guard<std::mutex> lock(mutex_);
-                frames_.clear();
+                LogHResult(L"EncoderManager: sync MFT frame processing failed", hr);
+                break;
             }
         }
 
-        transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-        transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
-        SD_EncodedFrameCallback callback;
-        void* userData;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            callback = callback_;
-            userData = callback_user_data_;
-        }
-        const HRESULT drainResult = DrainOutput(
-            transform.Get(),
-            width,
-            height,
-            fps,
-            encodeTimings,
-            callback,
-            userData);
-        if (FAILED(drainResult)) {
-            last_result_ = SD_ERROR_ENCODING;
+        if (SUCCEEDED(hr)) {
+            transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+            SD_EncodedFrameCallback callback;
+            void* userData;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                callback = callback_;
+                userData = callback_user_data_;
+            }
+            const HRESULT drainResult = DrainOutput(
+                transform,
+                width,
+                height,
+                fps,
+                encodeTimings,
+                callback,
+                userData,
+                encodedFrameCount);
+            if (FAILED(drainResult)) {
+                hr = drainResult;
+            }
         }
     }
 
-    if (FAILED(hr)) {
-        OutputDebugStringW(
-            L"EncoderManager: Media Foundation frame processing failed.\n");
-        last_result_ = SD_ERROR_ENCODING;
-        running_ = false;
-    }
-    transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
-    transform.Reset();
-    deviceManager.Reset();
-    MFShutdown();
-    if (uninitializeCom) {
-        CoUninitialize();
-    }
+    return hr;
 }
