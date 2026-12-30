@@ -13,6 +13,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include <limits>
@@ -211,6 +212,8 @@ void ApplyCodecSettings(
         codecApi->SetValue(&kQualityVsSpeedCodecProperty, &value);
         value.ulVal = eAVEncCommonRateControlMode_LowDelayVBR;
         codecApi->SetValue(&kRateControlModeCodecProperty, &value);
+        value.ulVal = 10000000;
+        codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &value);
         value.ulVal = maxBitRate;
         codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &value);
     }
@@ -244,6 +247,9 @@ HRESULT ConfigureTransform(
         }
         if (isAsync) {
             hr = attributes->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE);
+        }
+        if (SUCCEEDED(hr)) {
+            attributes->SetUINT32(MF_LOW_LATENCY, TRUE);
         }
     } else {
         hr = S_OK;
@@ -377,10 +383,25 @@ HRESULT CreateEncoder(
                 transform = std::move(candidate);
                 isAsync = candidateIsAsync;
                 usedHardware = isHardwarePass;
-                OutputDebugStringW(
-                    usedHardware
-                        ? L"EncoderManager: selected hardware H.264 MFT.\n"
-                        : L"EncoderManager: selected software H.264 MFT.\n");
+                wchar_t friendlyName[128] = L"unknown";
+                UINT32 nameLength = 0;
+                activations[index]->GetString(
+                    MFT_FRIENDLY_NAME_Attribute,
+                    friendlyName,
+                    static_cast<UINT32>(sizeof(friendlyName) / sizeof(friendlyName[0])),
+                    &nameLength);
+                wchar_t message[256]{};
+                swprintf_s(
+                    message,
+                    L"EncoderManager: selected %ls H.264 MFT (name=%ls, async=%ls, dxgi=%ls, safe=%ls)\n",
+                    usedHardware ? L"hardware" : L"software",
+                    friendlyName,
+                    isAsync ? L"true" : L"false",
+                    (isHardwarePass && !safeHardwareMode && deviceManager != nullptr) ? L"true" : L"false",
+                    (isHardwarePass && safeHardwareMode) ? L"true" : L"false");
+                OutputDebugStringW(message);
+                fwprintf(stderr, L"%ls", message);
+                fflush(stderr);
                 for (UINT32 remaining = index; remaining < activationCount;
                      ++remaining) {
                     activations[remaining]->Release();
@@ -1069,6 +1090,8 @@ void EncoderManager::run(
     // retry the hardware MFT in safe mode (without D3D_MANAGER / rate overrides),
     // then fall back to software MFT only if hardware still fails.
     if (FAILED(hr) && usedHardware && encodedFrameCount == 0 && running_) {
+        fwprintf(stderr, L"EncoderManager: hardware MFT failed before output (hr=0x%08lX); retrying in safe mode\n", static_cast<unsigned long>(hr));
+        fflush(stderr);
         LogHResult(
             L"EncoderManager: hardware MFT failed before output; retrying hardware MFT in safe mode",
             hr);
@@ -1115,6 +1138,8 @@ void EncoderManager::run(
     }
 
     if (FAILED(hr) && usedHardware && encodedFrameCount == 0 && running_) {
+        fwprintf(stderr, L"EncoderManager: safe hardware MFT failed before output (hr=0x%08lX); falling back to software MFT\n", static_cast<unsigned long>(hr));
+        fflush(stderr);
         LogHResult(
             L"EncoderManager: safe hardware MFT failed before output; falling back to software MFT",
             hr);
