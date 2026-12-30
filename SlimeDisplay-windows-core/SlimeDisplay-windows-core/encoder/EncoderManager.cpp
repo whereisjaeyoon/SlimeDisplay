@@ -186,6 +186,7 @@ HRESULT CreateVideoType(
 void ApplyCodecSettings(
     IMFTransform* transform,
     uint32_t fps,
+    UINT32 averageBitRate,
     UINT32 maxBitRate,
     bool safeMode)
 {
@@ -203,20 +204,35 @@ void ApplyCodecSettings(
     value.boolVal = VARIANT_TRUE;
     codecApi->SetValue(&kLowLatencyCodecProperty, &value);
 
+    value.boolVal = VARIANT_FALSE;
+    codecApi->SetValue(&CODECAPI_AVEncH264CABACEnable, &value);
+
     value.vt = VT_UI4;
     value.ulVal = 0;
     codecApi->SetValue(&kBFrameCountCodecProperty, &value);
+
+    // 0 optimizes for encoding speed / low latency (100 favors quality).
+    value.ulVal = 0;
+    codecApi->SetValue(&kQualityVsSpeedCodecProperty, &value);
+
     if (!safeMode) {
-        // 0 optimizes for encoding speed / low latency (100 favors quality).
-        value.ulVal = 0;
-        codecApi->SetValue(&kQualityVsSpeedCodecProperty, &value);
         value.ulVal = eAVEncCommonRateControlMode_LowDelayVBR;
+        if (FAILED(codecApi->SetValue(&kRateControlModeCodecProperty, &value))) {
+            value.ulVal = eAVEncCommonRateControlMode_CBR;
+            codecApi->SetValue(&kRateControlModeCodecProperty, &value);
+        }
+    } else {
+        value.ulVal = eAVEncCommonRateControlMode_CBR;
         codecApi->SetValue(&kRateControlModeCodecProperty, &value);
-        value.ulVal = 10000000;
-        codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &value);
-        value.ulVal = maxBitRate;
-        codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &value);
     }
+
+    value.ulVal = averageBitRate;
+    codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &value);
+    value.ulVal = maxBitRate;
+    codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &value);
+    value.ulVal = averageBitRate / 4;
+    codecApi->SetValue(&CODECAPI_AVEncCommonBufferSize, &value);
+
     value.ulVal = (std::max)(fps * 2, 1u);
     const HRESULT keyframeIntervalResult = codecApi->SetValue(
         &CODECAPI_AVEncVideoMaxKeyframeDistance,
@@ -267,7 +283,7 @@ HRESULT ConfigureTransform(
     // Set low-latency and B-frame properties before SetOutputType/SetInputType
     // so software MFTs (like MSH264EncoderMFT) disable internal frame buffering.
     if (SUCCEEDED(hr)) {
-        ApplyCodecSettings(transform, fps, kMaxBitRate, safeMode);
+        ApplyCodecSettings(transform, fps, kAverageBitRate, kMaxBitRate, safeMode);
     }
 
     ComPtr<IMFMediaType> outputType;
@@ -315,7 +331,7 @@ HRESULT ConfigureTransform(
         hr = transform->SetInputType(0, inputType.Get(), 0);
     }
     if (SUCCEEDED(hr)) {
-        ApplyCodecSettings(transform, fps, kMaxBitRate, safeMode);
+        ApplyCodecSettings(transform, fps, kAverageBitRate, kMaxBitRate, safeMode);
     }
     return hr;
 }
