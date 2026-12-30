@@ -252,7 +252,8 @@ void ApplyCodecSettings(
     uint32_t fps,
     UINT32 averageBitRate,
     UINT32 maxBitRate,
-    bool safeMode)
+    bool safeMode,
+    bool logSettings)
 {
     ComPtr<ICodecAPI> codecApi;
     if (FAILED(transform->QueryInterface(
@@ -260,37 +261,45 @@ void ApplyCodecSettings(
             reinterpret_cast<void**>(codecApi.GetAddressOf())))) {
         OutputDebugStringW(
             L"SlimeDisplay: encoder does not expose ICodecAPI; keyframe interval is unchanged.\n");
+        if (logSettings) {
+            fwprintf(stderr, L"EncoderManager: ICodecAPI not exposed\n");
+            fflush(stderr);
+        }
         return;
     }
 
     VARIANT value{};
     value.vt = VT_BOOL;
     value.boolVal = VARIANT_TRUE;
-    codecApi->SetValue(&kLowLatencyCodecProperty, &value);
+    const HRESULT lowLatHr = codecApi->SetValue(&kLowLatencyCodecProperty, &value);
 
     value.boolVal = VARIANT_FALSE;
-    codecApi->SetValue(&CODECAPI_AVEncH264CABACEnable, &value);
+    const HRESULT cabacHr = codecApi->SetValue(&CODECAPI_AVEncH264CABACEnable, &value);
 
     value.vt = VT_UI4;
     value.ulVal = 0;
-    codecApi->SetValue(&kBFrameCountCodecProperty, &value);
+    const HRESULT bFrameHr = codecApi->SetValue(&kBFrameCountCodecProperty, &value);
 
     // 0 optimizes for encoding speed / low latency (100 favors quality).
     value.ulVal = 0;
-    codecApi->SetValue(&kQualityVsSpeedCodecProperty, &value);
+    const HRESULT speedHr = codecApi->SetValue(&kQualityVsSpeedCodecProperty, &value);
 
     bool usingCbr = false;
+    HRESULT rcHr = E_FAIL;
     if (!safeMode) {
         value.ulVal = eAVEncCommonRateControlMode_LowDelayVBR;
-        if (FAILED(codecApi->SetValue(&kRateControlModeCodecProperty, &value))) {
+        rcHr = codecApi->SetValue(&kRateControlModeCodecProperty, &value);
+        if (FAILED(rcHr)) {
             value.ulVal = eAVEncCommonRateControlMode_CBR;
-            if (SUCCEEDED(codecApi->SetValue(&kRateControlModeCodecProperty, &value))) {
+            rcHr = codecApi->SetValue(&kRateControlModeCodecProperty, &value);
+            if (SUCCEEDED(rcHr)) {
                 usingCbr = true;
             }
         }
     } else {
         value.ulVal = eAVEncCommonRateControlMode_CBR;
-        if (SUCCEEDED(codecApi->SetValue(&kRateControlModeCodecProperty, &value))) {
+        rcHr = codecApi->SetValue(&kRateControlModeCodecProperty, &value);
+        if (SUCCEEDED(rcHr)) {
             usingCbr = true;
         }
     }
@@ -302,7 +311,7 @@ void ApplyCodecSettings(
         codecApi->SetValue(&CODECAPI_AVEncCommonBufferSize, &value);
     }
     value.ulVal = maxBitRate;
-    codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &value);
+    const HRESULT maxBrHr = codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &value);
 
     value.ulVal = (std::max)(fps * 5, 1u);
     const HRESULT keyframeIntervalResult = codecApi->SetValue(
@@ -311,6 +320,20 @@ void ApplyCodecSettings(
     if (FAILED(keyframeIntervalResult)) {
         OutputDebugStringW(
             L"SlimeDisplay: encoder did not accept the maximum keyframe interval.\n");
+    }
+    if (logSettings) {
+        fwprintf(
+            stderr,
+            L"EncoderManager: codec settings hr lowLat=0x%08lX bFrame=0x%08lX speed=0x%08lX rc=0x%08lX(cbr=%ls) cabac=0x%08lX maxBr=0x%08lX keyInt=0x%08lX\n",
+            static_cast<unsigned long>(lowLatHr),
+            static_cast<unsigned long>(bFrameHr),
+            static_cast<unsigned long>(speedHr),
+            static_cast<unsigned long>(rcHr),
+            usingCbr ? L"true" : L"false",
+            static_cast<unsigned long>(cabacHr),
+            static_cast<unsigned long>(maxBrHr),
+            static_cast<unsigned long>(keyframeIntervalResult));
+        fflush(stderr);
     }
 }
 
@@ -354,7 +377,7 @@ HRESULT ConfigureTransform(
     // Set low-latency and B-frame properties before SetOutputType/SetInputType
     // so software MFTs (like MSH264EncoderMFT) disable internal frame buffering.
     if (SUCCEEDED(hr)) {
-        ApplyCodecSettings(transform, fps, kAverageBitRate, kMaxBitRate, safeMode);
+        ApplyCodecSettings(transform, fps, kAverageBitRate, kMaxBitRate, safeMode, false);
     }
 
     ComPtr<IMFMediaType> outputType;
@@ -402,7 +425,7 @@ HRESULT ConfigureTransform(
         hr = transform->SetInputType(0, inputType.Get(), 0);
     }
     if (SUCCEEDED(hr)) {
-        ApplyCodecSettings(transform, fps, kAverageBitRate, kMaxBitRate, safeMode);
+        ApplyCodecSettings(transform, fps, kAverageBitRate, kMaxBitRate, safeMode, true);
     }
     return hr;
 }

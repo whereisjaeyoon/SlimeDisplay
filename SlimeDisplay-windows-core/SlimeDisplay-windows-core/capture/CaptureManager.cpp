@@ -622,6 +622,7 @@ void CaptureManager::run(
     const UINT acquireTimeoutMilliseconds =
         static_cast<UINT>((std::max)(1u, 1000u / fps));
     auto nextFrame = startTime;
+    auto nextDxgiCaptureAt = startTime;
     bool hasCapturedFirstFrame = false;
     auto previousCaptureTimestamp100ns = int64_t{0};
     bool hasPreviousCaptureTimestamp = false;
@@ -634,6 +635,10 @@ void CaptureManager::run(
         ComPtr<ID3D11Texture2D> gpuTexture;
         bool isNv12 = false;
         if (useDxgi) {
+            const auto beforeAcquire = std::chrono::steady_clock::now();
+            if (hasCapturedFirstFrame && beforeAcquire < nextDxgiCaptureAt) {
+                std::this_thread::sleep_until(nextDxgiCaptureAt);
+            }
             const HRESULT result = CaptureDxgiFrame(
                 dxgi,
                 width,
@@ -653,6 +658,10 @@ void CaptureManager::run(
                 running_ = false;
                 break;
             }
+            const auto minDxgiInterval = frameInterval > std::chrono::milliseconds(2)
+                ? frameInterval - std::chrono::milliseconds(2)
+                : frameInterval;
+            nextDxgiCaptureAt = std::chrono::steady_clock::now() + minDxgiInterval;
         } else {
             if (!BitBlt(
                     resources.memory_dc,
