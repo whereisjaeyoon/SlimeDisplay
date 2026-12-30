@@ -4,7 +4,7 @@
 
 The Windows version of SlimeDisplay uses the existing [Virtual Display Driver (VDD)](https://github.com/VirtualDrivers/Virtual-Display-Driver) to provide virtual monitors, then captures and encodes a selected monitor. SlimeDisplay does not implement or install its own IDD.
 
-It provides the same C ABI as the macOS version so that the upper-level C++ Server can control virtual displays through the same interface on both platforms.
+It provides the same C ABI as the macOS version so that `SlimeDisplay-server` (Rust) can control virtual displays through the same interface on both platforms.
 
 ### Development Environment
 
@@ -29,7 +29,7 @@ It provides the same C ABI as the macOS version so that the upper-level C++ Serv
                            |
                            | C ABI
                            v
-                 SlimeDisplay.dll
+                 SlimeDisplay-windows-core.dll
                            |
              +-------------+-------------+
              |                           |
@@ -54,9 +54,9 @@ It provides the same C ABI as the macOS version so that the upper-level C++ Serv
 
 ### Module Responsibilities
 
-**SlimeDisplay.dll**
+**SlimeDisplay-windows-core.dll**
 
-- Provides the C ABI.
+- Provides the C ABI (with error codes aligned to `SlimeDisplay-mac-core`: `SD_ERROR_INITIALIZATION`, `SD_ERROR_CAPTURE`, `SD_ERROR_ENCODING`, `SD_SUCCESS`).
 - Selects and configures an existing VDD virtual monitor.
 - Reports `SD_ERROR_NOT_SUPPORTED` when no usable VDD monitor is available.
 - Manages display state.
@@ -71,7 +71,7 @@ It provides the same C ABI as the macOS version so that the upper-level C++ Serv
 
 **CaptureManager**
 
-- Captures the selected VDD monitor with DXGI Desktop Duplication.
+- Captures the selected VDD monitor with DXGI Desktop Duplication (`AcquireNextFrame(acquireTimeoutMilliseconds)` without blind frame-interval sleep).
 - Uses the D3D11 video processor to convert to NV12 on the GPU when supported,
   then reads the NV12 frame back to CPU memory.
 - Falls back to GDI capture when Desktop Duplication is unavailable.
@@ -80,8 +80,18 @@ It provides the same C ABI as the macOS version so that the upper-level C++ Serv
 
 **EncoderManager**
 
-- Uses the Media Foundation H.264 hardware encoder when available, with a
-  synchronous Media Foundation encoder fallback.
+- Uses Media Foundation H.264 encoding (`10 Mbps` average, `15 Mbps` max via
+  `CODECAPI_AVEncCommonMaxBitRate`, `eAVEncH264VProfile_ConstrainedBase` with
+  fallback, `QualityVsSpeed = 0`, `LowDelayVBR`, `BFrame = 0`,
+  `MaxKeyframeDistance = max(fps * 2, 1)`).
+- Uses a 3-tier fallback chain:
+  1. **HW MFT** (D3D11-accelerated hardware encoder)
+  2. **Safe HW MFT** (hardware MFT without `D3D_MANAGER` / strict rate overrides for driver compatibility)
+  3. **SW MFT** (synchronous Media Foundation software encoder)
+- Environment variables for testing/diagnostics:
+  - `SLIMEDISPLAY_FORCE_SAFE_HW_ENCODER=1`: Force Tier 2 Safe HW MFT.
+  - `SLIMEDISPLAY_FORCE_SW_ENCODER=1`: Force Tier 3 SW MFT.
+  - `SLIMEDISPLAY_FRAME_TRACE=1`: Emit frame timing diagnostics to Debug output.
 - Uses captured NV12 frames directly; converts BGRA fallback frames to NV12 on
   the CPU and bounds its queue to keep latency controlled.
 - Delivers encoded frames through a DLL callback.
@@ -114,8 +124,12 @@ SlimeDisplay/
     │       ├── EncoderManager.h
     │       └── EncoderManager.cpp
     │
-    └── SlimeDisplayTest/
-        ├── SlimeDisplayTest.vcxproj
+    ├── SlimeDisplayTest/
+    │   ├── SlimeDisplayTest.vcxproj
+    │   └── main.cpp
+    │
+    └── SlimeDisplayTest-streaming/
+        ├── SlimeDisplayTest-streaming.vcxproj
         └── main.cpp
 ```
 
@@ -219,10 +233,10 @@ submission delays.
 
 ## 6. Build
 
-- Open the existing `SlimeDisplay.sln` in Visual Studio 18 with the v145
-  toolset.
-- Select `x64` and build the `SlimeDisplay-windows-core` project.
-- The solution builds the DLL and `SlimeDisplayTest`.
+- Open the existing `SlimeDisplay.sln` in Visual Studio (v143/v145 toolset).
+- Select `Release | x64` and build the `SlimeDisplay-windows-core` project
+  (outputs `SlimeDisplay-windows-core.dll` and import library).
+- The solution builds the DLL, `SlimeDisplayTest`, and `SlimeDisplayTest-streaming`.
 - Install and enable the external VDD before running `SlimeDisplayTest`. The
   test uses its current display mode and restores that mode on exit.
 

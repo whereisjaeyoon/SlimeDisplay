@@ -1,21 +1,31 @@
 # SlimeDisplay Client
 
-## Web Test Client
+Browser-based WebRTC receiver client for SlimeDisplay (`SlimeDisplay-client/web-test/`).
 
-The [web-test](/Users/Patron/Desktop/SlimeDisplay/SlimeDisplay-client/web-test) page is a browser-based diagnostic client. It accepts a server IP or URL directly and tests:
+## Hosted Routes (Recommended)
 
-- HTTP health and device information
-- HTTP bearer-token authorization
-- Virtual display creation
-- Stream start and stop
-- WebSocket signaling
-- WebRTC video playback
+When `SlimeDisplay-server` is running, the client is served directly over HTTP on the same origin as the signaling and API endpoints (avoiding mixed-content / HTTPS-to-HTTP issues on iPadOS, iOS, and mobile browsers):
 
-Serve the directory locally:
+- **Simple Client (`/client/`)** — `web-test/simple.html`
+  - Password input + one-click connect at **1920x1080 (FHD) @ 60Hz**
+  - Supports `?token=<password>` query parameter (auto-filled when scanning the server console QR code)
+  - Minimalist UI without debug logs or telemetry panels
+- **Detailed Client (`/client/detailed/`)** — `web-test/index.html`, `app.js`, `styles.css`
+  - Custom resolution (`1920x1080`, `1280x720`, `2560x1440`, `3840x2160`) and FPS (`30`, `60`)
+  - Manual server URL / port / password configuration
+  - Live WebRTC status, `jitterBufferTarget` control, `inbound-rtp` statistics (FPS, bitrate, resolution, packet loss), and event log
+
+Both client modes support:
+- **Themes:** Dark mode (Option 6) and Light mode (Option 7)
+- **Languages:** Korean (`KR`) and English (`ENG`)
+
+## Standalone Local Development
+
+You can also serve `SlimeDisplay-client/web-test/` with a static HTTP server during UI development:
 
 ```bash
-cd /Users/Patron/Desktop/SlimeDisplay/SlimeDisplay-client/web-test
+cd SlimeDisplay-client/web-test
 python3 -m http.server 3000
 ```
 
-Open `http://localhost:3000`, enter the Rust server address such as `http://192.168.0.10:8080`, and enter the token configured through `SLIMEDISPLAY_TOKEN`.
+Then open `http://localhost:3000/index.html` (Detailed) or `http://localhost:3000/simple.html` (Simple) and enter the `SlimeDisplay-server` host/port (default `8080`) and password.

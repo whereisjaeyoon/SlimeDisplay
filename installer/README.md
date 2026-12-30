@@ -82,7 +82,7 @@ chmod +x installer/macos/build-dmg.sh
 
 ## 5. GUI 런처 — Windows / macOS (구현 완료)
 
-터미널에서 환경 변수를 직접 입력하지 않고 바로 서버를 실행할 수 있는 간단한 크로스플랫폼 실행기(Launcher)를 추가할 예정입니다.
+터미널에서 환경 변수를 직접 입력하지 않고 바로 서버를 실행할 수 있는 크로스플랫폼 실행기(`SlimeDisplay-starter`)가 포함되어 있습니다.
 
 - **공통 입력 항목**: 포트 번호(기본 `8080`), 관리 토큰/비밀번호(`SLIMEDISPLAY_TOKEN`)
 - **공통 동작**:

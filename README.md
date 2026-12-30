@@ -1,22 +1,22 @@
 # SlimeDisplay Cross-Platform Virtual Display Streaming
 
 - **Project:** SlimeDisplay
-- **Host:** Windows / macOS
-- **Client:** Windows / macOS / iOS / Android
-- **Client implementation:** Web (HTML, CSS, TypeScript)
-- **Video transport:** WebRTC
+- **Host:** Windows / macOS (`SlimeDisplay-server` + `SlimeDisplay-starter` GUI launcher)
+- **Client:** Windows / macOS / iOS / Android (Browser)
+- **Client implementation:** Embedded Web UI (HTML, CSS, JavaScript) served on the same origin (`/client/`, `/client/detailed/`)
+- **Video transport:** WebRTC (H.264)
 - **Signaling:** WebSocket
-- **LAN discovery:** mDNS / DNS-SD
-- **Windows virtual display:** Reuse an existing VDD
-- **macOS virtual display:** Experiment with `CGVirtualDisplay`
+- **LAN pairing:** QR Code & Direct LAN URL (`http://<lan_ip>:<port>/client/`)
+- **Windows virtual display:** Existing Virtual Display Driver (VDD) + `SlimeDisplay-windows-vdd-manager`
+- **macOS virtual display:** `CGVirtualDisplay` (`SlimeDisplay-mac-core`)
 
 ---
 
 ## 1. Project Overview
 
-**Beam** is a project that uses a Windows or macOS computer as a Host to create a virtual extended display, then lets another device on the same network view that display in a browser.
+**SlimeDisplay** uses a Windows or macOS computer as a Host to create a virtual extended display, then lets another device on the same network view that display in a browser.
 
-The Host creates a virtual display recognized by the OS as a physical monitor. It captures the display, encodes it as H.264, and sends it to the Client over WebRTC. The Client connects to the Host in a browser and displays the virtual screen without installing a separate application.
+The Host creates a virtual display recognized by the OS as a physical monitor. It captures the display, encodes it as H.264, and sends it to the Client over WebRTC. Both the management console (`/`, `/detailed`) and the WebRTC client (`/client/`, `/client/detailed/`) are served directly by `SlimeDisplay-server` over HTTP on the same origin, so mobile and tablet browsers can connect without mixed-content errors or installing a separate app.
 
 ### 1.1 Core Goals
 
@@ -31,7 +31,7 @@ The Host creates a virtual display recognized by the OS as a physical monitor. I
 ### 1.2 Basic Operation
 
 ```text
-                  Beam Host
+                  SlimeDisplay Host
                       |
              Virtual Display
                       |
@@ -86,7 +86,7 @@ Developing an IDD on Windows requires:
 - Handling the installer and administrator privileges.
 - Verifying compatibility across Windows versions.
 
-Using an existing VDD avoids driver development and lets the project focus on Beam's core features: capture and streaming.
+Using an existing VDD avoids driver development and lets the project focus on SlimeDisplay's core features: capture, encoding, and streaming.
 
 > **Important:** A VDD is not a technology separate from an IDD. A VDD is itself a virtual display driver implemented using IDD. The strategy is to reuse an existing IDD implementation and its distributed binaries instead of writing an IDD from scratch.
 
@@ -101,16 +101,16 @@ Using the existing signed VDD binaries as-is can avoid building and signing a dr
 - Installation and removal procedures.
 - The policy for future driver updates.
 
-Modifying the VDD source or distributing a self-built driver will not retain the existing signature. For the initial version, install the VDD separately and have Beam check whether it is installed.
+Modifying the VDD source or distributing a self-built driver will not retain the existing signature. SlimeDisplay requires installing the external VDD separately, checks/manages the PnP device (`Root\MttVDD`) via `SlimeDisplay-windows-vdd-manager`, and prompts with the VDD release download link in the console if missing.
 
 ### 2.2 Windows VDD Integration
 
 ```text
-              Beam Host
+           SlimeDisplay Host
                   |
            Display Manager
                   |
-          Windows VDD Backend
+   SlimeDisplay-windows-vdd-manager
                   |
           Existing VDD Driver
                   |
@@ -118,18 +118,16 @@ Modifying the VDD source or distributing a self-built driver will not retain the
                   |
              Virtual Monitor
                   |
-          Windows Graphics Capture
+    DXGI Desktop Duplication + D3D11 VideoProcessor
                   |
-             D3D Texture
-                  |
-           Hardware Encoder
+     Media Foundation H.264 (3-tier HW/Safe-HW/SW)
                   |
                 WebRTC
 ```
 
-Beam does not modify the VDD's internal driver code.
+SlimeDisplay does not modify the VDD's internal driver code.
 
-#### Beam Responsibilities
+#### SlimeDisplay Responsibilities
 
 1. Check whether the VDD is installed.
 2. Enumerate Windows display devices.
@@ -218,7 +216,7 @@ Keep the Windows and macOS implementations independent.
 
 ```text
 +----------------------------------------------------------+
-|                       Beam Host                          |
+|                       SlimeDisplay Host                  |
 |                                                          |
 |  +-------------------+                                   |
 |  | Session Manager   |                                   |
@@ -285,58 +283,36 @@ Keep the Windows and macOS implementations independent.
 
 ---
 
-## 4. LAN Discovery
+## 4. LAN Pairing & Same-Origin Serving
 
-The Host and Client must be able to discover and connect to each other when connected to the same network.
+The Host and Client connect over the same LAN without external discovery services.
 
-### 4.1 mDNS / DNS-SD
+### 4.1 QR Code & Same-Origin URL
 
-Use mDNS/DNS-SD for LAN discovery.
-
-- **Service type:** `_beam._tcp.local.`
-- **Host advertisement information:**
-  - Host ID
-  - Host Name
-  - Signaling Port
-  - Protocol Version
-  - Supported codecs
-  - Display availability
-
-Use mDNS only to discover Hosts, not for authentication.
-
-### 4.2 Browser Discovery Limitations
-
-Ordinary browser JavaScript has no general-purpose API for directly discovering mDNS services. Therefore, advertising mDNS does not let the browser automatically list nearby Hosts.
-
-For the initial MVP, use **QR-code-based connection**.
+`SlimeDisplay-server` exposes `/api/device` with `lan_ip` and `http_port` and serves the browser client directly from `/client/` (Simple) and `/client/detailed/` (Detailed) on the same HTTP origin as the REST API and WebSocket signaling.
 
 ```text
-Host
+Host (SlimeDisplay-server)
  |
- +-- mDNS Advertisement
+ +-- Console UI at / & /detailed
+ |    +-- Generates QR Code: http://<lan_ip>:<port>/client/?token=<token>
  |
- +-- Generate QR Code
-          |
-          v
-      Web Client
-          |
-     Scan QR Code
-          |
-     Connect to Host
+ v
+Browser Client (iPad, Phone, Desktop)
+ |
+ +-- Scans QR Code -> Opens /client/ with auto-filled token -> Connects over WebSocket & WebRTC
 ```
 
-The QR code can contain the Host address and a one-time Pairing Token. A future native Discovery Helper could pass Bonjour search results to the browser.
+Because both the client page and signaling/API endpoints share the same HTTP origin, mobile/tablet browsers (including iPadOS Safari) do not hit HTTPS-to-HTTP mixed-content blocks.
 
-### 4.3 Network Considerations
+### 4.2 Network Considerations
 
 - Wi-Fi AP Isolation
 - Guest Network
 - VLAN
-- Windows Firewall
-- macOS Local Network Permission
+- Windows Firewall (TCP port `8080` by default)
+- macOS Local Network & Screen Recording Permissions
 - VPN and other-subnet environments
-
-Successful mDNS discovery does not guarantee a successful WebRTC connection.
 
 ---
 
@@ -367,7 +343,7 @@ WebRTC carries the actual video stream.
 ### 5.3 Connection Flow
 
 ```text
-Browser Client                 Beam Host
+Browser Client                 SlimeDisplay Host
       |                            |
       |------ WebSocket ---------->|
       |                            |
@@ -415,14 +391,10 @@ Do not assume that every device on the same LAN is trusted.
 
 ### 6.2 Security Requirements
 
-- WSS-based signaling
-- WebRTC DTLS-SRTP
-- Pairing Token expiration
-- Preventing token reuse
-- Host-side connection approval
-- Managing connected Clients
-- Session termination
-- No secrets in mDNS records
+- Token-based authentication (`SLIMEDISPLAY_TOKEN`, bearer token / `?token=` query)
+- WebRTC DTLS-SRTP media encryption
+- Host-side session management and termination
+- Same-origin HTTP/WebSocket signaling on LAN
 
 Remote keyboard and mouse control is disabled by default in the initial version.
 
@@ -515,117 +487,28 @@ Measure frame drops, jitter, and long-running stability in addition to average l
 ## 9. Repository Layout
 
 ```text
-beam/
-|
-+-- host/
-|   |
-|   +-- common/
-|   |   +-- session/
-|   |   +-- signaling/
-|   |   +-- discovery/
-|   |   +-- transport/
-|   |   +-- config/
-|   |
-|   +-- windows/
-|   |   +-- vdd/
-|   |   +-- display/
-|   |   +-- capture/
-|   |   +-- encoder/
-|   |
-|   +-- macos/
-|       +-- virtual_display/
-|       +-- capture/
-|       +-- encoder/
-|
-+-- client/
-|   |
-|   +-- web/
-|       +-- src/
-|           +-- connection/
-|           +-- signaling/
-|           +-- webrtc/
-|           +-- display/
-|           +-- ui/
-|
-+-- protocol/
-|   +-- signaling-schema/
-|   +-- versioning/
-|
-+-- docs/
-|   +-- architecture.md
-|   +-- protocol.md
-|   +-- security.md
-|   +-- windows-vdd.md
-|
-+-- tests/
-    +-- discovery/
-    +-- streaming/
-    +-- compatibility/
+SlimeDisplay/
+├── include/                          # Shared C ABI headers (slimedisplay.h, slimedisplay_types.h)
+├── SlimeDisplay-windows-core/        # Windows C++ DLL (VDD display, DXGI/GDI capture, MF H.264)
+├── SlimeDisplay-windows-vdd-manager/ # Windows Rust crate for VDD PnP device control
+├── SlimeDisplay-mac-core/            # macOS Swift/ObjC++ framework (CGVirtualDisplay, SCK, VT)
+├── SlimeDisplay-server/              # Cross-platform Rust server (HTTP, WS, WebRTC, embedded UI)
+├── SlimeDisplay-client/              # Browser WebRTC client (Simple & Detailed UI)
+├── SlimeDisplay-starter/             # Cross-platform GUI launcher (eframe/egui)
+├── installer/                        # Windows Inno Setup & macOS DMG packaging scripts
+├── options/                          # UI design samples (Option 1..10)
+├── notes/                            # Architecture notes, analysis, and troubleshooting logs
+└── Assets/                           # App icons and logos
 ```
 
 ---
 
-## 10. Development Phases
+## 10. Current Capabilities & Packaging
 
-### Phase 1. Validate the Windows VDD
-
-- Install Virtual-Display-Driver.
-- Verify the virtual monitor in Windows Display settings.
-- Verify the display remains after reboot.
-- Verify resolution changes.
-- Confirm how to identify the virtual monitor.
-- Capture the virtual monitor.
-- Verify the GPU-based capture path.
-- **Exit criteria:** Identify the monitor created by the existing VDD and capture its screen.
-
-### Phase 2. WebRTC Proof of Concept
-
-- Test-video input
-- H.264 hardware encoding
-- WebSocket signaling
-- WebRTC connection
-- Browser video playback
-- 1080p/60 FPS performance measurement
-- **Exit criteria:** Play real-time video in a browser on the same LAN.
-
-### Phase 3. LAN Discovery
-
-- mDNS advertisement
-- QR-code generation
-- Client QR connection
-- Pairing Token
-- Host approval and session termination
-- **Exit criteria:** Connect to the Host using a QR code.
-
-### Phase 4. Windows Integration
-
-- Check VDD installation state.
-- Enumerate virtual displays.
-- Add display-selection UI.
-- Capture the selected display.
-- Encode with H.264.
-- Transmit over WebRTC.
-- **Exit criteria:** Stream the Windows VDD virtual-monitor screen to a browser.
-
-### Phase 5. macOS Support
-
-- Investigate `CGVirtualDisplay`.
-- Create a virtual display.
-- Integrate ScreenCaptureKit.
-- Encode with VideoToolbox.
-- Connect through WebRTC.
-- Test compatibility across macOS versions.
-- **Exit criteria:** Verify the feasibility of creating and streaming a macOS Host virtual display.
-
-### Phase 6. Stabilization
-
-- Connection recovery
-- Resolution changes
-- FPS and bitrate adjustment
-- Long-running streaming
-- Client compatibility testing
-- Installation and removal UX
-- Driver-license and redistribution review
+- **Windows Host:** VDD auto-enable/restore via `SlimeDisplay-windows-vdd-manager`, DXGI Desktop Duplication (`AcquireNextFrame` timeout) + D3D11 VideoProcessor NV12 conversion, Media Foundation H.264 with 3-tier fallback (`HW MFT` → `Safe HW MFT` → `SW MFT`), and `SlimeDisplay-windows-x64-setup.exe` / Portable ZIP.
+- **macOS Host:** `CGVirtualDisplay`, `ScreenCaptureKit` NV12 capture, `VideoToolbox` Constrained Baseline H.264 (`10 Mbps` avg / `15 Mbps` peak), and `SlimeDisplay-macos.dmg` / `.tar.gz`.
+- **Console & Client UI:** Simple (`/`, `/client/`) and Detailed (`/detailed`, `/client/detailed/`) modes with Dark (Option 6) / Light (Option 7) themes, KR / ENG localization, and QR code pairing.
+- **Launcher (`SlimeDisplay-starter`):** `340x340` GUI launcher for configuring port/token and starting `SlimeDisplay-server` (with UAC admin elevation on Windows).
 
 ---
 
@@ -637,27 +520,22 @@ beam/
 | **VDD update compatibility** | Minimize dependence on internal driver implementation |
 | **Display identifier changes** | Rediscover the display using device information |
 | **macOS private API changes** | Isolate the implementation in a separate backend |
-| **Browser mDNS discovery limitations** | Use QR-code-based connection |
+| **Browser mDNS / mixed-content limits** | Serve client UI on same HTTP origin + QR code pairing |
 | **AP Isolation** | Provide network diagnostics |
-| **H.264 compatibility** | Test browsers on each platform |
-| **HTTPS certificate issues** | Design certificate-trust and installation UX |
-| **GPU encoding latency** | Use hardware encoders and GPU surfaces |
+| **H.264 / GPU driver compatibility** | 3-tier HW → Safe-HW → SW encoder fallback on Windows; Constrained Baseline |
+| **GPU encoding latency** | Use hardware encoders, GPU NV12 conversion, and `AcquireNextFrame` timeout |
 
 ---
 
 ## 12. MVP Scope and Direction
 
-The initial MVP focuses on a **Windows Host and an existing VDD**.
+The project delivers both **Windows (external VDD)** and **macOS (`CGVirtualDisplay`)** Hosts with a shared Rust WebRTC server and zero-install browser clients:
 
-- Install an existing VDD on Windows to create a virtual monitor.
-- Identify the virtual monitor in the Beam Host.
-- Capture the selected monitor.
-- Hardware-encode H.264.
-- Transmit video over WebRTC.
-- Connect the Client with a QR code.
-- Display video in a browser on Windows/macOS/iOS/Android.
-
-Add a macOS Host after validating the technology and distribution feasibility of `CGVirtualDisplay`. The core strategy is to reuse an existing VDD rather than develop a Windows IDD, keeping driver implementation and signing out of the initial development scope.
+- Identify/manage the virtual monitor on Windows (VDD) or create it on macOS (`CGVirtualDisplay`).
+- Capture the selected display with low-latency GPU paths.
+- Hardware-encode H.264 (`10 Mbps` avg, Constrained Baseline) with safe fallbacks.
+- Transmit video over WebRTC to `/client/` or `/client/detailed/`.
+- Pair mobile, tablet, or desktop browsers via QR code or LAN URL.
 
 ---
 

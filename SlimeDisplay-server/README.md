@@ -20,10 +20,10 @@ The server runs on both Windows and macOS and uses the SlimeDisplay native libra
 
 Primary objectives:
 
-- Manage virtual display lifecycle
+- Manage virtual display lifecycle (and Windows VDD PnP device state via `SlimeDisplay-windows-vdd-manager`)
 - Control screen capture and hardware video encoding
 - Stream encoded video to remote clients using WebRTC
-- Discover available devices through mDNS / DNS-SD
+- Host embedded Console (`/`, `/detailed`) and Browser Client (`/client/`, `/client/detailed/`) UIs on the same origin with QR code pairing
 - Manage client connections and streaming sessions
 - Provide a consistent API across Windows and macOS
 
@@ -45,9 +45,9 @@ Primary objectives:
               +-------------+-------------+
               |                           |
           Windows                      macOS
-       SlimeDisplay.dll         SlimeDisplay.framework
+  SlimeDisplay-windows-core.dll  SlimeDisplay_mac_core.framework
               |                           |
-         Windows IDD              Native macOS APIs
+   External VDD + VDD Manager     CGVirtualDisplay
               |                           |
         Screen Capture              Screen Capture
         Hardware Encoder            Hardware Encoder
@@ -71,9 +71,9 @@ The SlimeDisplay library is responsible for platform-specific virtual display, c
 | WebRTC | webrtc-rs (or libwebrtc binding) |
 | Serialization | serde + serde_json |
 | Logging / Tracing | tracing + tracing-subscriber |
-| Device Discovery | mdns-sd |
-| FFI | bindgen |
-| Frontend | React + Vite |
+| Windows VDD Control | `slime-display-windows-vdd-manager` (`#[cfg(windows)]`) |
+| FFI | Handwritten `#[repr(C)]` bindings (`src/ffi/slimedisplay.rs`) |
+| Frontend | Embedded static HTML/JS/CSS (`include_str!`) |
 
 ### 2.1 Cross-platform Requirements
 
@@ -85,12 +85,12 @@ Platform-specific functionality is isolated behind traits and conditional compil
 Windows:
     Rust Server (Cargo)
        |
-    SlimeDisplay.dll (via FFI)
+    SlimeDisplay-windows-core.dll (via FFI) + slime-display-windows-vdd-manager
 
 macOS:
     Rust Server (Cargo)
        |
-    SlimeDisplay.framework (via FFI)
+    SlimeDisplay_mac_core.framework (via FFI)
 ```
 
 The server must not depend on Swift-specific APIs.
@@ -131,21 +131,17 @@ slime-display-server/
 │   │   ├── peer_connection.rs       # PeerConnectionManager
 │   │   └── signaling.rs
 │   │
-│   ├── discovery/
-│   │   ├── mod.rs
-│   │   └── service.rs               # DnsService
-│   │
 │   ├── security/
 │   │   ├── mod.rs
 │   │   └── auth.rs
 │   │
 │   ├── ffi/
 │   │   ├── mod.rs
-│   │   └── slimedisplay.rs          # Generated FFI bindings
+│   │   └── slimedisplay.rs          # C ABI FFI bindings
 │   │
 │   └── config.rs
 │
-├── frontend/                        # React + Vite application
+├── frontend/                        # Embedded console HTML (simple.html, test.html)
 │
 └── tests/
     ├── display_service_tests.rs
@@ -172,7 +168,7 @@ include/
 - `slimedisplay_types.h`: Defines shared types, enums, structures, and the opaque handle.
 - `slimedisplay.h`: Defines exported API functions, callbacks, and platform-specific export macros.
 
-Rust bindings are generated using `bindgen` in `build.rs`.
+Rust bindings in `src/ffi/slimedisplay.rs` are maintained to match the C declarations in `include/slimedisplay.h` and `include/slimedisplay_types.h`.
 
 The generated bindings must match the actual C declarations.
 
@@ -489,26 +485,7 @@ Example:
 
 Signaling is independent of media transport.
 
-### 5.5 DiscoveryService
-
-Advertises the server and discovers compatible devices using DNS-SD / mDNS.
-
-Suggested service type:
-
-```text
-_slimedisplay._tcp.local.
-```
-
-Advertised information:
-
-- Device name
-- Control endpoint port
-- Protocol version
-- Optional capability metadata
-
-Discovery must not expose reusable authentication credentials.
-
-### 5.6 AuthenticationService
+### 5.5 AuthenticationService
 
 Handles client authentication and session authorization.
 
@@ -518,7 +495,6 @@ Requirements:
 - Authenticate clients before privileged operations.
 - Validate session ownership.
 - Prevent unauthorized display control.
-- Avoid exposing reusable credentials in discovery records.
 
 ---
 
@@ -526,30 +502,38 @@ Requirements:
 
 | Channel | Protocol | Purpose |
 |---|---|---|
-| Discovery | mDNS / DNS-SD | Find available servers |
-| Control API | HTTP (Axum) | Display and session management |
+| Pairing | QR Code / LAN URL | Connect client browser directly to `http://<lan_ip>:<http_port>/client/` |
+| Control API & UI | HTTP (Axum) | Console UI, Client UI, and display/session/VDD management |
 | Signaling | WebSocket | WebRTC negotiation |
 | Media | WebRTC | Encoded video transmission |
 
-### 6.1 HTTP API
+### 6.1 HTTP API & Embedded Web UI
 
-The server hosts the control console in `frontend/test.html` at `/`. Open
-`http://<server-address>:8080/` and enter the server access token to manage the
-virtual display and stream, inspect server details, and see active client
-sessions. The page polls display state and sessions every five seconds.
+The server embeds and serves both the management console and the WebRTC browser client on the same origin (`include_str!`), avoiding mixed-content issues on mobile/tablet browsers:
 
-Suggested endpoints:
+- `/` — Simple Console (`frontend/simple.html`): QR code, LAN URL, password, one-click FHD 60Hz start/stop, and Windows VDD download guidance if missing
+- `/detailed` — Detailed Console (`frontend/test.html`): display/stream config, Windows VDD controls/presets, sessions, event log
+- `/client/` — Simple Client (`../SlimeDisplay-client/web-test/simple.html`): password (or `?token=` from QR) + one-click FHD 60Hz connect
+- `/client/detailed/` — Detailed Client (`../SlimeDisplay-client/web-test/index.html` + `app.js` + `styles.css`): custom resolution/FPS, `jitterBufferTarget`, `inbound-rtp` stats, event log
+
+All console and client pages support Dark (Option 6) / Light (Option 7) themes and KR / ENG languages.
+
+Endpoints:
 
 | Method | Endpoint | Description |
 |---|---|---|
 | GET | `/api/health` | Server health |
-| GET | `/api/device` | Device information |
+| GET | `/api/device` | Device information (includes `lan_ip` and `http_port`) |
 | GET | `/api/display` | Current display information |
-| POST | `/api/display` | Create virtual display |
-| DELETE | `/api/display` | Destroy virtual display |
+| POST | `/api/display` | Create virtual display (auto-enables Windows VDD if needed) |
+| DELETE | `/api/display` | Destroy virtual display (restores Windows VDD if enabled by server) |
 | POST | `/api/stream/start` | Start streaming |
 | POST | `/api/stream/stop` | Stop streaming |
 | GET | `/api/sessions` | List active sessions |
+| GET | `/api/vdd` | Windows VDD status (Windows only) |
+| POST | `/api/vdd/enable` | Enable Windows VDD device (Windows only) |
+| POST | `/api/vdd/disable` | Disable Windows VDD device (Windows only) |
+| POST | `/api/vdd/restart` | Restart Windows VDD device (Windows only) |
 
 These HTTP endpoints are server-level APIs. They are not direct C ABI functions.
 
@@ -593,31 +577,9 @@ The encoded frames provided by the native library must be compatible with the We
 
 ---
 
-## 7. Cross-platform mDNS Implementation
+## 7. Pairing & Same-Origin Discovery
 
-The Rust server should use a cross-platform DNS-SD / mDNS abstraction.
-
-```rust
-#[async_trait]
-pub trait DnsService: Send + Sync {
-    async fn start_advertising(
-        &self,
-        name: &str,
-        port: u16,
-    ) -> Result<()>;
-
-    async fn start_browsing(&self) -> Result<()>;
-
-    async fn stop(&self) -> Result<()>;
-}
-```
-
-| Platform | Implementation |
-|---|---|
-| Windows | mdns-sd crate or Bonjour SDK |
-| macOS | mdns-sd crate or Apple DNS-SD API |
-
-The discovery implementation must be isolated from the core server logic.
+mDNS/DNS-SD discovery was removed because browsers cannot discover mDNS services directly and mixed-origin HTTPS-to-HTTP connections are blocked on mobile/tablet browsers (such as iPadOS Safari). Instead, `/api/device` exposes `lan_ip` and `http_port`, and `/` renders a QR code pointing directly to `http://<lan_ip>:<http_port>/client/?token=<token>`.
 
 ---
 
@@ -642,9 +604,9 @@ cargo run --features native
 
 ### 8.2 Windows
 
-Link against `SlimeDisplay.dll` and its import library.
+Link against `SlimeDisplay-windows-core.dll` and its import library (`SlimeDisplay.lib` generated/copied for `build.rs` when using `--features native`).
 
-Ensure the DLL is discoverable at runtime.
+Ensure `SlimeDisplay-windows-core.dll` is discoverable at runtime (e.g., placed alongside `slime-display-server.exe`).
 
 The native library must export the functions declared in `slimedisplay.h`.
 
@@ -671,10 +633,9 @@ The native SlimeDisplay library is built separately for each target platform.
 3. Initialize SlimeDisplay library (FFI).
 4. Create SlimeDisplay handle using `sd_create()`.
 5. Initialize DisplayService.
-6. Start HTTP server (Axum).
+6. Start HTTP server (Axum) hosting embedded console/client UIs and REST APIs.
 7. Start WebSocket signaling.
-8. Start mDNS advertisement.
-9. Wait for client connections.
+8. Wait for client connections.
 
 The virtual display does not necessarily need to be created during server startup. It can be created when the first streaming session requests it.
 
@@ -703,8 +664,7 @@ The callback must be registered before starting the encoder to avoid losing init
 7. Stop screen capture using `sd_stop_capture()`.
 8. Destroy the virtual display using `sd_destroy_virtual_display()`.
 9. Destroy the SlimeDisplay handle using `sd_destroy()`.
-10. Stop mDNS advertisement.
-11. Stop HTTP and WebSocket servers.
+10. Stop HTTP and WebSocket servers.
 
 Callback shutdown must be synchronized before destroying the callback context or library handle.
 
@@ -834,17 +794,16 @@ This is a proposed extension and is not part of the current public ABI.
 Recommended implementation order:
 
 1. Create the cross-platform Cargo project.
-2. Integrate the SlimeDisplay C ABI (FFI + bindgen).
+2. Integrate the SlimeDisplay C ABI (FFI).
 3. Implement the native handle lifecycle.
-4. Implement DisplayService.
+4. Implement DisplayService (and Windows VDD manager integration).
 5. Implement the encoded-frame callback pipeline.
 6. Implement HTTP + WebSocket servers (Axum).
 7. Integrate WebRTC media transmission.
-8. Implement mDNS service advertisement / discovery.
+8. Embed Console (`/`, `/detailed`) and Client (`/client/`, `/client/detailed/`) web UIs with QR pairing.
 9. Implement authentication and session management.
-10. Build the React web client.
-11. Test on Windows and macOS.
-12. Optimize latency and frame delivery.
+10. Test on Windows and macOS.
+11. Optimize latency and frame delivery.
 
 **First milestone:** Single-client Full HD 60 FPS streaming session.
 

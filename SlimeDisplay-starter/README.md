@@ -15,6 +15,7 @@ Windows와 macOS에서 동일한 코드와 디자인(Option 6 Broadcast Instrume
 cd SlimeDisplay-starter
 cargo build --release
 ```
+- `build.rs` embeds the UAC `requireAdministrator` manifest (for Windows VDD control) and the application icon (`Assets/images/logo.png` -> `icon.ico`).
 - 생성된 `target\release\slime-display-starter.exe`를 `dist\windows\`(`slime-display-server.exe`, `SlimeDisplay-windows-core.dll`이 있는 폴더)에 두고 실행합니다.
 
 ### macOS
