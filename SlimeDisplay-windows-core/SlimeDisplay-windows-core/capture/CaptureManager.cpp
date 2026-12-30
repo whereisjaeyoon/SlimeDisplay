@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <mmsystem.h>
+#include <objbase.h>
 
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -518,6 +519,17 @@ void CaptureManager::run(
     std::vector<uint8_t> pixels,
     FrameCallback callback)
 {
+    const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool uninitializeCom = SUCCEEDED(comResult);
+    struct ComUninitGuard {
+        bool active;
+        ~ComUninitGuard() {
+            if (active) {
+                CoUninitialize();
+            }
+        }
+    } comGuard{uninitializeCom};
+
     TimerResolutionGuard timerResolutionGuard;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     MonitorSearch search{&deviceName, {}, false};

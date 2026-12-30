@@ -18,37 +18,101 @@
 #include <cwchar>
 #include <limits>
 #include <map>
+#include <memory>
 #include <system_error>
 #include <utility>
 
 using Microsoft::WRL::ComPtr;
 
+struct EncoderManager::MftBridge {
+    std::mutex lock;
+    EncoderManager* owner = nullptr;
+};
+
 namespace {
 
-constexpr size_t kMaximumQueuedFrames = 1;
+class MftEventCallback final : public IMFAsyncCallback {
+public:
+    MftEventCallback(
+        ComPtr<IMFMediaEventGenerator> generator,
+        std::shared_ptr<EncoderManager::MftBridge> bridge)
+        : generator_(std::move(generator)), bridge_(std::move(bridge)) {}
 
-struct TimerResolutionGuard {
-    explicit TimerResolutionGuard(UINT periodMs = 1) noexcept
-        : period_ms_(periodMs), active_(timeBeginPeriod(periodMs) == TIMERR_NOERROR) {}
-    ~TimerResolutionGuard() {
-        if (active_) {
-            timeEndPeriod(period_ms_);
-        }
+    void deactivate()
+    {
+        active_.store(false, std::memory_order_release);
     }
-    TimerResolutionGuard(const TimerResolutionGuard&) = delete;
-    TimerResolutionGuard& operator=(const TimerResolutionGuard&) = delete;
+
+    STDMETHODIMP QueryInterface(REFIID riid, void** object) override
+    {
+        if (object == nullptr) {
+            return E_POINTER;
+        }
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IMFAsyncCallback)) {
+            *object = static_cast<IMFAsyncCallback*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *object = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    STDMETHODIMP_(ULONG) AddRef() override
+    {
+        return ++ref_count_;
+    }
+
+    STDMETHODIMP_(ULONG) Release() override
+    {
+        const ULONG count = --ref_count_;
+        if (count == 0) {
+            delete this;
+        }
+        return count;
+    }
+
+    STDMETHODIMP GetParameters(DWORD* flags, DWORD* queue) override
+    {
+        if (flags != nullptr) {
+            *flags = MFASYNC_FAST_IO_PROCESSING_CALLBACK;
+        }
+        if (queue != nullptr) {
+            *queue = MFASYNC_CALLBACK_QUEUE_MULTITHREADED;
+        }
+        return S_OK;
+    }
+
+    STDMETHODIMP Invoke(IMFAsyncResult* result) override
+    {
+        if (!active_.load(std::memory_order_acquire)) {
+            return S_OK;
+        }
+
+        ComPtr<IMFMediaEvent> event;
+        const HRESULT hr = generator_->EndGetEvent(result, &event);
+        {
+            std::lock_guard<std::mutex> lock(bridge_->lock);
+            if (bridge_->owner != nullptr && active_.load(std::memory_order_acquire)) {
+                bridge_->owner->on_mft_event(generator_.Get(), event.Get(), hr);
+            }
+        }
+        if (SUCCEEDED(hr) && active_.load(std::memory_order_acquire)) {
+            const HRESULT nextHr = generator_->BeginGetEvent(this, nullptr);
+            if (FAILED(nextHr) && active_.load(std::memory_order_acquire)) {
+                std::lock_guard<std::mutex> lock(bridge_->lock);
+                if (bridge_->owner != nullptr && active_.load(std::memory_order_acquire)) {
+                    bridge_->owner->on_mft_event(generator_.Get(), nullptr, nextHr);
+                }
+            }
+        }
+        return S_OK;
+    }
 
 private:
-    UINT period_ms_;
-    bool active_;
-};
-struct EncodeTiming {
-    std::chrono::steady_clock::time_point enqueued_at;
-    std::chrono::steady_clock::time_point dequeued_at;
-    std::chrono::steady_clock::time_point encode_started_at;
-    std::chrono::system_clock::time_point encode_started_wall_clock;
-    size_t queue_depth;
-    uint64_t queue_drop_count;
+    std::atomic<ULONG> ref_count_{1};
+    std::atomic<bool> active_{true};
+    ComPtr<IMFMediaEventGenerator> generator_;
+    std::shared_ptr<EncoderManager::MftBridge> bridge_;
 };
 
 bool FrameTraceEnabled()
@@ -692,58 +756,495 @@ HRESULT CreateInputSample(
     return hr;
 }
 
-HRESULT DrainOutput(
-    IMFTransform* transform,
+SD_Result ToResult(HRESULT hr)
+{
+    if (hr == MF_E_TOPO_CODEC_NOT_FOUND ||
+        hr == MF_E_INVALIDMEDIATYPE ||
+        hr == MF_E_INVALIDSTREAMNUMBER) {
+        return SD_ERROR_NOT_SUPPORTED;
+    }
+    return SD_ERROR_ENCODING;
+}
+
+} // namespace
+
+EncoderManager::~EncoderManager()
+{
+    stop();
+}
+
+SD_Result EncoderManager::start(
     uint32_t width,
     uint32_t height,
     uint32_t fps,
-    std::map<int64_t, EncodeTiming>& encodeTimings,
-    SD_EncodedFrameCallback callback,
-    void* userData,
-    uint64_t& encodedFrameCount)
+    ID3D11Device* sharedDevice)
 {
-    MFT_OUTPUT_STREAM_INFO streamInfo{};
-    HRESULT hr = transform->GetOutputStreamInfo(0, &streamInfo);
+    if (width == 0 || height == 0 || fps == 0 ||
+        (width & 1) != 0 || (height & 1) != 0) {
+        return SD_ERROR_INVALID_ARGUMENT;
+    }
+    if (running_) {
+        return SD_ERROR_INVALID_STATE;
+    }
+
+    std::shared_ptr<MftBridge> bridge;
+    {
+        std::lock_guard<std::mutex> mftLock(mft_mutex_);
+        const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        uninitialize_com_ = SUCCEEDED(comResult);
+        if (FAILED(comResult) && comResult != RPC_E_CHANGED_MODE) {
+            last_result_ = SD_ERROR_INITIALIZATION;
+            return SD_ERROR_INITIALIZATION;
+        }
+
+        const HRESULT mfResult = MFStartup(MF_VERSION, MFSTARTUP_FULL);
+        mf_started_ = SUCCEEDED(mfResult);
+        if (!mf_started_) {
+            if (uninitialize_com_) {
+                CoUninitialize();
+                uninitialize_com_ = false;
+            }
+            last_result_ = SD_ERROR_INITIALIZATION;
+            return SD_ERROR_INITIALIZATION;
+        }
+
+        timer_period_active_ = (timeBeginPeriod(1) == TIMERR_NOERROR);
+        width_ = width;
+        height_ = height;
+        fps_ = fps;
+        shared_device_ = sharedDevice;
+        allow_hardware_ = !ForceSoftwareEncoderEnabled();
+        force_safe_hardware_ = ForceSafeHardwareEncoderEnabled();
+        fallback_stage_ = force_safe_hardware_
+            ? FallbackStage::SafeHardware
+            : (allow_hardware_ ? FallbackStage::Primary : FallbackStage::Software);
+        encoded_frame_count_ = 0;
+
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pending_frame_.reset();
+            encode_timings_.clear();
+            need_input_count_ = 0;
+            dropped_frames_ = 0;
+        }
+
+        bridge = std::make_shared<MftBridge>();
+        bridge->owner = this;
+        bridge_ = bridge;
+
+        const HRESULT hr = initialize_encoder_locked();
+        if (FAILED(hr)) {
+            LogHResult(L"EncoderManager: failed to initialize MFT", hr);
+            teardown_encoder_locked();
+            if (timer_period_active_) {
+                timeEndPeriod(1);
+                timer_period_active_ = false;
+            }
+            if (mf_started_) {
+                MFShutdown();
+                mf_started_ = false;
+            }
+            if (uninitialize_com_) {
+                CoUninitialize();
+                uninitialize_com_ = false;
+            }
+            bridge_.reset();
+            last_result_ = ToResult(hr);
+            return last_result_;
+        }
+
+        last_result_ = SD_SUCCESS;
+        running_ = true;
+    }
+
+    return SD_SUCCESS;
+}
+
+SD_Result EncoderManager::stop()
+{
+    running_ = false;
+    std::shared_ptr<MftBridge> bridge;
+    {
+        std::lock_guard<std::mutex> mftLock(mft_mutex_);
+        bridge = std::move(bridge_);
+        if (transform_) {
+            transform_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            if (!is_async_) {
+                transform_->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+                drain_output_locked();
+            }
+        }
+        teardown_encoder_locked();
+        shared_device_.Reset();
+        if (timer_period_active_) {
+            timeEndPeriod(1);
+            timer_period_active_ = false;
+        }
+        if (mf_started_) {
+            MFShutdown();
+            mf_started_ = false;
+        }
+        if (uninitialize_com_) {
+            CoUninitialize();
+            uninitialize_com_ = false;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        pending_frame_.reset();
+        encode_timings_.clear();
+        need_input_count_ = 0;
+    }
+    if (bridge) {
+        std::lock_guard<std::mutex> bridgeLock(bridge->lock);
+        bridge->owner = nullptr;
+    }
+    return last_result_;
+}
+
+SD_Result EncoderManager::enqueue_frame(
+    ComPtr<ID3D11Texture2D> gpuTexture,
+    const std::vector<uint8_t>* pixels,
+    bool isNv12,
+    int64_t presentationTime)
+{
+    if (!running_) {
+        return SD_SUCCESS;
+    }
+    if (!gpuTexture && pixels == nullptr) {
+        return SD_ERROR_INVALID_ARGUMENT;
+    }
+
+    Frame frame;
+    frame.gpu_texture = std::move(gpuTexture);
+    if (!frame.gpu_texture && pixels != nullptr) {
+        frame.pixels = *pixels;
+    }
+    frame.is_nv12 = isNv12;
+    frame.presentation_time = presentationTime;
+    frame.enqueued_at = std::chrono::steady_clock::now();
+
+    std::lock_guard<std::mutex> mftLock(mft_mutex_);
+    if (!running_ || !transform_) {
+        return SD_SUCCESS;
+    }
+
+    if (is_async_) {
+        bool submitImmediately = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (need_input_count_ > 0) {
+                --need_input_count_;
+                frame.queue_depth = 0;
+                frame.queue_drop_count = dropped_frames_;
+                submitImmediately = true;
+            } else {
+                if (pending_frame_.has_value()) {
+                    ++dropped_frames_;
+                }
+                frame.queue_depth = 1;
+                frame.queue_drop_count = dropped_frames_;
+                pending_frame_ = std::move(frame);
+            }
+        }
+        if (!submitImmediately) {
+            return SD_SUCCESS;
+        }
+    } else {
+        frame.queue_depth = 0;
+        frame.queue_drop_count = dropped_frames_;
+    }
+
+    HRESULT hr = submit_frame_locked(std::move(frame));
+    if (FAILED(hr) && used_hardware_ && encoded_frame_count_ == 0 && running_) {
+        hr = try_fallback_encoder_locked();
+    }
+    if (FAILED(hr)) {
+        LogHResult(L"EncoderManager: frame submission failed", hr);
+        last_result_ = SD_ERROR_ENCODING;
+        running_ = false;
+        return SD_ERROR_ENCODING;
+    }
+    return SD_SUCCESS;
+}
+
+void EncoderManager::set_callback(
+    SD_EncodedFrameCallback callback,
+    void* userData)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    callback_ = callback;
+    callback_user_data_ = callback == nullptr ? nullptr : userData;
+}
+
+void EncoderManager::on_mft_event(
+    void* generatorPtr,
+    void* eventPtr,
+    long eventHr)
+{
+    if (!running_) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> mftLock(mft_mutex_);
+    if (!running_ || !transform_ || generatorPtr != event_generator_.Get()) {
+        return;
+    }
+
+    HRESULT hr = static_cast<HRESULT>(eventHr);
+    if (SUCCEEDED(hr) && eventPtr != nullptr) {
+        auto* event = static_cast<IMFMediaEvent*>(eventPtr);
+        MediaEventType eventType = MEUnknown;
+        hr = event->GetType(&eventType);
+        if (SUCCEEDED(hr)) {
+            if (eventType == METransformNeedInput) {
+                std::optional<Frame> pending;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (pending_frame_.has_value()) {
+                        pending = std::move(pending_frame_);
+                        pending_frame_.reset();
+                    } else {
+                        ++need_input_count_;
+                    }
+                }
+                if (pending.has_value()) {
+                    hr = submit_frame_locked(std::move(*pending));
+                }
+            } else if (eventType == METransformHaveOutput) {
+                hr = drain_output_locked();
+                if (FAILED(hr)) {
+                    LogHResult(L"EncoderManager: async DrainOutput failed", hr);
+                }
+            } else if (eventType == MEError) {
+                HRESULT eventStatus = S_OK;
+                hr = event->GetStatus(&eventStatus);
+                if (SUCCEEDED(hr)) {
+                    hr = eventStatus;
+                }
+                LogHResult(L"EncoderManager: async MFT MEError", hr);
+            }
+        }
+    }
+
+    if (FAILED(hr) && used_hardware_ && encoded_frame_count_ == 0 && running_) {
+        hr = try_fallback_encoder_locked();
+    }
+    if (FAILED(hr)) {
+        LogHResult(L"EncoderManager: async event processing failed", hr);
+        last_result_ = SD_ERROR_ENCODING;
+        running_ = false;
+    }
+}
+
+long EncoderManager::initialize_encoder_locked()
+{
+    const bool useSafeHardware =
+        (fallback_stage_ == FallbackStage::SafeHardware);
+    const bool tryHardware =
+        (fallback_stage_ == FallbackStage::Primary ||
+         fallback_stage_ == FallbackStage::SafeHardware);
+
+    device_manager_.Reset();
+    if (tryHardware && !useSafeHardware) {
+        if (FAILED(CreateDxgiDeviceManager(shared_device_.Get(), device_manager_))) {
+            device_manager_.Reset();
+        }
+    }
+
+    is_async_ = false;
+    used_hardware_ = false;
+    HRESULT hr = CreateEncoder(
+        width_,
+        height_,
+        fps_,
+        tryHardware,
+        useSafeHardware,
+        useSafeHardware ? nullptr : device_manager_.Get(),
+        transform_,
+        is_async_,
+        used_hardware_);
+    using_dxgi_manager_ =
+        used_hardware_ && !useSafeHardware && device_manager_ != nullptr;
+
+    if (SUCCEEDED(hr)) {
+        hr = transform_->ProcessMessage(
+            MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+            0);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = transform_->ProcessMessage(
+            MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+            0);
+    }
+    if (SUCCEEDED(hr) && is_async_) {
+        hr = transform_->QueryInterface(IID_PPV_ARGS(&event_generator_));
+        if (SUCCEEDED(hr) && bridge_) {
+            ComPtr<MftEventCallback> callback;
+            callback.Attach(new MftEventCallback(event_generator_, bridge_));
+            event_callback_ = callback;
+            hr = event_generator_->BeginGetEvent(event_callback_.Get(), nullptr);
+        }
+    }
+    return hr;
+}
+
+void EncoderManager::teardown_encoder_locked()
+{
+    if (event_callback_) {
+        static_cast<MftEventCallback*>(event_callback_.Get())->deactivate();
+        event_callback_.Reset();
+    }
+    event_generator_.Reset();
+    if (transform_) {
+        transform_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+        transform_.Reset();
+    }
+    reusable_output_sample_.Reset();
+    reusable_output_buffer_.Reset();
+    fallback_staging_texture_.Reset();
+    device_manager_.Reset();
+    is_async_ = false;
+    used_hardware_ = false;
+    using_dxgi_manager_ = false;
+}
+
+long EncoderManager::try_fallback_encoder_locked()
+{
+    if (fallback_stage_ == FallbackStage::Primary) {
+        fwprintf(
+            stderr,
+            L"EncoderManager: hardware MFT failed before output; retrying in safe mode\n");
+        fflush(stderr);
+        fallback_stage_ = FallbackStage::SafeHardware;
+    } else if (fallback_stage_ == FallbackStage::SafeHardware) {
+        fwprintf(
+            stderr,
+            L"EncoderManager: safe hardware MFT failed before output; falling back to software MFT\n");
+        fflush(stderr);
+        fallback_stage_ = FallbackStage::Software;
+    } else {
+        fallback_stage_ = FallbackStage::Exhausted;
+        return E_FAIL;
+    }
+
+    teardown_encoder_locked();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        need_input_count_ = 0;
+        pending_frame_.reset();
+        encode_timings_.clear();
+    }
+
+    HRESULT hr = initialize_encoder_locked();
+    if (FAILED(hr) && fallback_stage_ == FallbackStage::SafeHardware) {
+        fallback_stage_ = FallbackStage::Software;
+        teardown_encoder_locked();
+        hr = initialize_encoder_locked();
+    }
+    return hr;
+}
+
+long EncoderManager::submit_frame_locked(Frame&& frame)
+{
+    frame.dequeued_at = std::chrono::steady_clock::now();
+    ComPtr<IMFSample> inputSample;
+    HRESULT hr = CreateInputSample(
+        frame.gpu_texture,
+        frame.pixels,
+        frame.is_nv12,
+        using_dxgi_manager_,
+        width_,
+        height_,
+        frame.presentation_time,
+        fps_,
+        fallback_staging_texture_,
+        inputSample);
     if (FAILED(hr)) {
         return hr;
     }
 
-    ComPtr<IMFSample> reusableSample;
-    ComPtr<IMFMediaBuffer> reusableBuffer;
+    const auto encodeStartedAt = std::chrono::steady_clock::now();
+    const auto encodeStartedWallClock = std::chrono::system_clock::now();
+    hr = SubmitInput(
+        transform_.Get(),
+        inputSample.Get(),
+        frame.presentation_time);
+    if (hr == MF_E_NOTACCEPTING && !is_async_) {
+        hr = drain_output_locked();
+        if (SUCCEEDED(hr)) {
+            hr = SubmitInput(
+                transform_.Get(),
+                inputSample.Get(),
+                frame.presentation_time);
+        }
+    }
+    if (hr == MF_E_NOTACCEPTING && is_async_) {
+        return S_OK;
+    }
+    if (SUCCEEDED(hr)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        encode_timings_[frame.presentation_time] = {
+            frame.enqueued_at,
+            frame.dequeued_at,
+            encodeStartedAt,
+            encodeStartedWallClock,
+            frame.queue_depth,
+            frame.queue_drop_count};
+    }
+    if (SUCCEEDED(hr) && !is_async_) {
+        hr = drain_output_locked();
+    }
+    return hr;
+}
+
+long EncoderManager::drain_output_locked()
+{
+    MFT_OUTPUT_STREAM_INFO streamInfo{};
+    HRESULT hr = transform_->GetOutputStreamInfo(0, &streamInfo);
+    if (FAILED(hr)) {
+        return hr;
+    }
+
+    SD_EncodedFrameCallback callback = nullptr;
+    void* userData = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        callback = callback_;
+        userData = callback_user_data_;
+    }
 
     for (;;) {
         ComPtr<IMFSample> outputSample;
         if ((streamInfo.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) == 0) {
-            if (!reusableSample || !reusableBuffer) {
+            if (!reusable_output_sample_ || !reusable_output_buffer_) {
                 const DWORD sampleSize = std::max<DWORD>(
                     streamInfo.cbSize,
                     static_cast<DWORD>(std::max<uint64_t>(
                         1024 * 1024,
-                        static_cast<uint64_t>(width) * height)));
-                hr = MFCreateMemoryBuffer(sampleSize, &reusableBuffer);
+                        static_cast<uint64_t>(width_) * height_)));
+                hr = MFCreateMemoryBuffer(sampleSize, &reusable_output_buffer_);
                 if (SUCCEEDED(hr)) {
-                    hr = MFCreateSample(&reusableSample);
+                    hr = MFCreateSample(&reusable_output_sample_);
                 }
                 if (SUCCEEDED(hr)) {
-                    hr = reusableSample->AddBuffer(reusableBuffer.Get());
+                    hr = reusable_output_sample_->AddBuffer(reusable_output_buffer_.Get());
                 }
                 if (FAILED(hr)) {
                     return hr;
                 }
             } else {
-                hr = reusableBuffer->SetCurrentLength(0);
+                hr = reusable_output_buffer_->SetCurrentLength(0);
                 if (FAILED(hr)) {
                     return hr;
                 }
             }
-            outputSample = reusableSample;
+            outputSample = reusable_output_sample_;
         }
 
         MFT_OUTPUT_DATA_BUFFER output{};
         output.dwStreamID = 0;
         output.pSample = outputSample.Get();
         DWORD status = 0;
-        hr = transform->ProcessOutput(0, 1, &output, &status);
+        hr = transform_->ProcessOutput(0, 1, &output, &status);
         if (output.pEvents != nullptr) {
             output.pEvents->Release();
         }
@@ -754,7 +1255,7 @@ HRESULT DrainOutput(
             bool updatedOutputType = false;
             for (DWORD typeIndex = 0;; ++typeIndex) {
                 ComPtr<IMFMediaType> availableType;
-                hr = transform->GetOutputAvailableType(
+                hr = transform_->GetOutputAvailableType(
                     0,
                     typeIndex,
                     &availableType);
@@ -768,15 +1269,15 @@ HRESULT DrainOutput(
                     if (FAILED(availableType->GetUINT64(MF_MT_FRAME_SIZE, &frameSize))) {
                         availableType->SetUINT64(
                             MF_MT_FRAME_SIZE,
-                            Pack2UINT32AsUINT64(width, height));
+                            Pack2UINT32AsUINT64(width_, height_));
                     }
                     UINT64 frameRate = 0;
                     if (FAILED(availableType->GetUINT64(MF_MT_FRAME_RATE, &frameRate))) {
                         availableType->SetUINT64(
                             MF_MT_FRAME_RATE,
-                            Pack2UINT32AsUINT64(fps, 1));
+                            Pack2UINT32AsUINT64(fps_, 1));
                     }
-                    if (SUCCEEDED(transform->SetOutputType(0, availableType.Get(), 0))) {
+                    if (SUCCEEDED(transform_->SetOutputType(0, availableType.Get(), 0))) {
                         updatedOutputType = true;
                         break;
                     }
@@ -785,12 +1286,12 @@ HRESULT DrainOutput(
             if (!updatedOutputType) {
                 return FAILED(hr) ? hr : MF_E_INVALIDMEDIATYPE;
             }
-            hr = transform->GetOutputStreamInfo(0, &streamInfo);
+            hr = transform_->GetOutputStreamInfo(0, &streamInfo);
             if (FAILED(hr)) {
                 return hr;
             }
-            reusableSample.Reset();
-            reusableBuffer.Reset();
+            reusable_output_sample_.Reset();
+            reusable_output_buffer_.Reset();
             continue;
         }
         if (FAILED(hr)) {
@@ -822,50 +1323,55 @@ HRESULT DrainOutput(
             outputSample->GetSampleTime(&sampleTime);
             UINT32 cleanPoint = FALSE;
             outputSample->GetUINT32(MFSampleExtension_CleanPoint, &cleanPoint);
-            const auto timing = encodeTimings.find(sampleTime);
-            if (timing != encodeTimings.end()) {
+            std::optional<EncodeTiming> timing;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                const auto it = encode_timings_.find(sampleTime);
+                if (it != encode_timings_.end()) {
+                    timing = it->second;
+                    encode_timings_.erase(it);
+                }
+            }
+            if (timing.has_value() && FrameTraceEnabled()) {
                 const auto encodeEndedAt = std::chrono::steady_clock::now();
                 const auto encodeEndedWallClock =
                     std::chrono::system_clock::now();
-                if (FrameTraceEnabled()) {
-                    const auto monotonicMilliseconds = [](auto time) {
-                        return std::chrono::duration<double, std::milli>(
-                            time.time_since_epoch()).count();
-                    };
-                    const double queueWaitMilliseconds =
-                        std::chrono::duration<double, std::milli>(
-                            timing->second.dequeued_at -
-                            timing->second.enqueued_at).count();
-                    const double prepareMilliseconds =
-                        std::chrono::duration<double, std::milli>(
-                            timing->second.encode_started_at -
-                            timing->second.dequeued_at).count();
-                    const double encodeMilliseconds =
-                        std::chrono::duration<double, std::milli>(
-                            encodeEndedAt - timing->second.encode_started_at).count();
-                    const double encodeStartedUnixMilliseconds =
-                        std::chrono::duration<double, std::milli>(
-                            timing->second.encode_started_wall_clock.time_since_epoch()).count();
-                    const double encodeEndedUnixMilliseconds =
-                        std::chrono::duration<double, std::milli>(
-                            encodeEndedWallClock.time_since_epoch()).count();
-                    wchar_t trace[448]{};
-                    swprintf_s(
-                        trace,
-                        L"SlimeDisplayFrame stage=encoder capture_timestamp_100ns=%lld encode_start_monotonic_ms=%.3f encode_end_monotonic_ms=%.3f encode_start_unix_ms=%.3f encode_end_unix_ms=%.3f encoder_queue_wait_ms=%.3f input_prepare_ms=%.3f encode_ms=%.3f encoder_queue_depth_at_enqueue=%llu encoder_queue_drops=%llu\n",
-                        sampleTime,
-                        monotonicMilliseconds(timing->second.encode_started_at),
-                        monotonicMilliseconds(encodeEndedAt),
-                        encodeStartedUnixMilliseconds,
-                        encodeEndedUnixMilliseconds,
-                        queueWaitMilliseconds,
-                        prepareMilliseconds,
-                        encodeMilliseconds,
-                        static_cast<unsigned long long>(timing->second.queue_depth),
-                        static_cast<unsigned long long>(timing->second.queue_drop_count));
-                    OutputDebugStringW(trace);
-                }
-                encodeTimings.erase(timing);
+                const auto monotonicMilliseconds = [](auto time) {
+                    return std::chrono::duration<double, std::milli>(
+                        time.time_since_epoch()).count();
+                };
+                const double queueWaitMilliseconds =
+                    std::chrono::duration<double, std::milli>(
+                        timing->dequeued_at -
+                        timing->enqueued_at).count();
+                const double prepareMilliseconds =
+                    std::chrono::duration<double, std::milli>(
+                        timing->encode_started_at -
+                        timing->dequeued_at).count();
+                const double encodeMilliseconds =
+                    std::chrono::duration<double, std::milli>(
+                        encodeEndedAt - timing->encode_started_at).count();
+                const double encodeStartedUnixMilliseconds =
+                    std::chrono::duration<double, std::milli>(
+                        timing->encode_started_wall_clock.time_since_epoch()).count();
+                const double encodeEndedUnixMilliseconds =
+                    std::chrono::duration<double, std::milli>(
+                        encodeEndedWallClock.time_since_epoch()).count();
+                wchar_t trace[448]{};
+                swprintf_s(
+                    trace,
+                    L"SlimeDisplayFrame stage=encoder capture_timestamp_100ns=%lld encode_start_monotonic_ms=%.3f encode_end_monotonic_ms=%.3f encode_start_unix_ms=%.3f encode_end_unix_ms=%.3f encoder_queue_wait_ms=%.3f input_prepare_ms=%.3f encode_ms=%.3f encoder_queue_depth_at_enqueue=%llu encoder_queue_drops=%llu\n",
+                    sampleTime,
+                    monotonicMilliseconds(timing->encode_started_at),
+                    monotonicMilliseconds(encodeEndedAt),
+                    encodeStartedUnixMilliseconds,
+                    encodeEndedUnixMilliseconds,
+                    queueWaitMilliseconds,
+                    prepareMilliseconds,
+                    encodeMilliseconds,
+                    static_cast<unsigned long long>(timing->queue_depth),
+                    static_cast<unsigned long long>(timing->queue_drop_count));
+                OutputDebugStringW(trace);
             }
             try {
                 callback(
@@ -874,7 +1380,7 @@ HRESULT DrainOutput(
                     sampleTime,
                     cleanPoint ? 1 : 0,
                     userData);
-                ++encodedFrameCount;
+                ++encoded_frame_count_;
             } catch (...) {
                 OutputDebugStringW(
                     L"EncoderManager: encoded-frame callback threw an exception.\n");
@@ -892,641 +1398,4 @@ HRESULT DrainOutput(
             return S_OK;
         }
     }
-}
-
-SD_Result ToResult(HRESULT hr)
-{
-    if (hr == MF_E_TOPO_CODEC_NOT_FOUND ||
-        hr == MF_E_INVALIDMEDIATYPE ||
-        hr == MF_E_INVALIDSTREAMNUMBER) {
-        return SD_ERROR_NOT_SUPPORTED;
-    }
-    return SD_ERROR_ENCODING;
-}
-
-} // namespace
-
-EncoderManager::~EncoderManager()
-{
-    stop();
-}
-
-SD_Result EncoderManager::start(
-    uint32_t width,
-    uint32_t height,
-    uint32_t fps,
-    ID3D11Device* sharedDevice)
-{
-    if (width == 0 || height == 0 || fps == 0 ||
-        (width & 1) != 0 || (height & 1) != 0) {
-        return SD_ERROR_INVALID_ARGUMENT;
-    }
-    if (running_) {
-        return SD_ERROR_INVALID_STATE;
-    }
-    if (worker_.joinable()) {
-        worker_.join();
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        startup_complete_ = false;
-        startup_result_ = SD_ERROR_INITIALIZATION;
-        frames_.clear();
-        dropped_frames_ = 0;
-    }
-    last_result_ = SD_SUCCESS;
-    running_ = true;
-    try {
-        worker_ = std::thread(
-            &EncoderManager::run,
-            this,
-            width,
-            height,
-            fps,
-            ComPtr<ID3D11Device>(sharedDevice));
-    } catch (const std::system_error&) {
-        running_ = false;
-        return SD_ERROR_INITIALIZATION;
-    } catch (...) {
-        running_ = false;
-        throw;
-    }
-
-    std::unique_lock<std::mutex> lock(mutex_);
-    condition_.wait(lock, [this] { return startup_complete_; });
-    const SD_Result result = startup_result_;
-    lock.unlock();
-    if (result != SD_SUCCESS && worker_.joinable()) {
-        worker_.join();
-    }
-    return result;
-}
-
-SD_Result EncoderManager::stop()
-{
-    running_ = false;
-    condition_.notify_all();
-    if (worker_.joinable()) {
-        if (worker_.get_id() == std::this_thread::get_id()) {
-            return SD_ERROR_INVALID_STATE;
-        }
-        worker_.join();
-    }
-    return last_result_;
-}
-
-SD_Result EncoderManager::enqueue_frame(
-    ComPtr<ID3D11Texture2D> gpuTexture,
-    const std::vector<uint8_t>* pixels,
-    bool isNv12,
-    int64_t presentationTime)
-{
-    if (!running_) {
-        return SD_SUCCESS;
-    }
-    if (!gpuTexture && pixels == nullptr) {
-        return SD_ERROR_INVALID_ARGUMENT;
-    }
-
-    Frame queuedFrame;
-    queuedFrame.gpu_texture = std::move(gpuTexture);
-    if (!queuedFrame.gpu_texture && pixels != nullptr) {
-        queuedFrame.pixels = *pixels;
-    }
-    queuedFrame.is_nv12 = isNv12;
-    queuedFrame.presentation_time = presentationTime;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!running_) {
-            return SD_SUCCESS;
-        }
-        if (frames_.size() >= kMaximumQueuedFrames) {
-            frames_.pop_front();
-            ++dropped_frames_;
-        }
-        queuedFrame.enqueued_at = std::chrono::steady_clock::now();
-        queuedFrame.queue_depth = frames_.size() + 1;
-        queuedFrame.queue_drop_count = dropped_frames_;
-        frames_.push_back(std::move(queuedFrame));
-    }
-    condition_.notify_one();
-    return SD_SUCCESS;
-}
-
-void EncoderManager::set_callback(
-    SD_EncodedFrameCallback callback,
-    void* userData)
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    callback_ = callback;
-    callback_user_data_ = callback == nullptr ? nullptr : userData;
-}
-
-void EncoderManager::signal_start(SD_Result result)
-{
-    if (result != SD_SUCCESS) {
-        last_result_ = result;
-    }
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        startup_result_ = result;
-        startup_complete_ = true;
-    }
-    condition_.notify_all();
-}
-
-void EncoderManager::run(
-    uint32_t width,
-    uint32_t height,
-    uint32_t fps,
-    ComPtr<ID3D11Device> sharedDevice)
-{
-    TimerResolutionGuard timerResolutionGuard;
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
-    const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    const bool uninitializeCom = SUCCEEDED(comResult);
-    if (FAILED(comResult) && comResult != RPC_E_CHANGED_MODE) {
-        running_ = false;
-        signal_start(SD_ERROR_INITIALIZATION);
-        return;
-    }
-
-    HRESULT hr = MFStartup(MF_VERSION, MFSTARTUP_FULL);
-    const bool mediaFoundationStarted = SUCCEEDED(hr);
-    if (!mediaFoundationStarted) {
-        running_ = false;
-        signal_start(SD_ERROR_INITIALIZATION);
-        if (uninitializeCom) {
-            CoUninitialize();
-        }
-        return;
-    }
-
-    ComPtr<IMFTransform> transform;
-    ComPtr<IMFDXGIDeviceManager> deviceManager;
-    bool isAsync = false;
-    bool usedHardware = false;
-    const bool allowHardware = !ForceSoftwareEncoderEnabled();
-    const bool forceSafeHardware = ForceSafeHardwareEncoderEnabled();
-    if (allowHardware &&
-        !forceSafeHardware &&
-        FAILED(CreateDxgiDeviceManager(sharedDevice.Get(), deviceManager))) {
-        deviceManager.Reset();
-    }
-    hr = CreateEncoder(
-        width,
-        height,
-        fps,
-        allowHardware,
-        forceSafeHardware,
-        forceSafeHardware ? nullptr : deviceManager.Get(),
-        transform,
-        isAsync,
-        usedHardware);
-    bool usingDxgiManager =
-        usedHardware && !forceSafeHardware && deviceManager != nullptr;
-    if (SUCCEEDED(hr)) {
-        hr = transform->ProcessMessage(
-            MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-            0);
-    }
-    if (SUCCEEDED(hr)) {
-        hr = transform->ProcessMessage(
-            MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-            0);
-    }
-
-    if (FAILED(hr)) {
-        LogHResult(L"EncoderManager: failed to initialize MFT", hr);
-        running_ = false;
-        signal_start(ToResult(hr));
-        transform.Reset();
-        deviceManager.Reset();
-        MFShutdown();
-        if (uninitializeCom) {
-            CoUninitialize();
-        }
-        return;
-    }
-    signal_start(SD_SUCCESS);
-
-    uint64_t encodedFrameCount = 0;
-    hr = run_encode_loop(
-        transform.Get(),
-        isAsync,
-        usingDxgiManager,
-        width,
-        height,
-        fps,
-        encodedFrameCount);
-
-    // If a hardware MFT accepted configuration but failed before emitting any
-    // frame (e.g. Intel QSV MFT rejecting D3D_MANAGER or LowDelayVBR), first
-    // retry the hardware MFT in safe mode (without D3D_MANAGER / rate overrides),
-    // then fall back to software MFT only if hardware still fails.
-    if (FAILED(hr) && usedHardware && encodedFrameCount == 0 && running_) {
-        fwprintf(stderr, L"EncoderManager: hardware MFT failed before output (hr=0x%08lX); retrying in safe mode\n", static_cast<unsigned long>(hr));
-        fflush(stderr);
-        LogHResult(
-            L"EncoderManager: hardware MFT failed before output; retrying hardware MFT in safe mode",
-            hr);
-        transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
-        transform.Reset();
-        deviceManager.Reset();
-        isAsync = false;
-        usedHardware = false;
-        hr = CreateEncoder(
-            width,
-            height,
-            fps,
-            true,
-            true,
-            nullptr,
-            transform,
-            isAsync,
-            usedHardware);
-        if (SUCCEEDED(hr) && usedHardware) {
-            if (SUCCEEDED(hr)) {
-                hr = transform->ProcessMessage(
-                    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-                    0);
-            }
-            if (SUCCEEDED(hr)) {
-                hr = transform->ProcessMessage(
-                    MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-                    0);
-            }
-            if (SUCCEEDED(hr)) {
-                usingDxgiManager = false;
-                hr = run_encode_loop(
-                    transform.Get(),
-                    isAsync,
-                    usingDxgiManager,
-                    width,
-                    height,
-                    fps,
-                    encodedFrameCount);
-            }
-        } else {
-            hr = E_FAIL;
-        }
-    }
-
-    if (FAILED(hr) && usedHardware && encodedFrameCount == 0 && running_) {
-        fwprintf(stderr, L"EncoderManager: safe hardware MFT failed before output (hr=0x%08lX); falling back to software MFT\n", static_cast<unsigned long>(hr));
-        fflush(stderr);
-        LogHResult(
-            L"EncoderManager: safe hardware MFT failed before output; falling back to software MFT",
-            hr);
-        if (transform) {
-            transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
-            transform.Reset();
-        }
-        isAsync = false;
-        usedHardware = false;
-        hr = CreateEncoder(
-            width,
-            height,
-            fps,
-            false,
-            false,
-            nullptr,
-            transform,
-            isAsync,
-            usedHardware);
-        if (SUCCEEDED(hr)) {
-            hr = transform->ProcessMessage(
-                MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-                0);
-        }
-        if (SUCCEEDED(hr)) {
-            hr = transform->ProcessMessage(
-                MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-                0);
-        }
-        if (SUCCEEDED(hr)) {
-            usingDxgiManager = false;
-            hr = run_encode_loop(
-                transform.Get(),
-                isAsync,
-                usingDxgiManager,
-                width,
-                height,
-                fps,
-                encodedFrameCount);
-        }
-    }
-
-    if (FAILED(hr)) {
-        LogHResult(
-            L"EncoderManager: Media Foundation frame processing failed",
-            hr);
-        last_result_ = SD_ERROR_ENCODING;
-        running_ = false;
-        std::lock_guard<std::mutex> lock(mutex_);
-        frames_.clear();
-    }
-    if (transform) {
-        transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
-        transform.Reset();
-    }
-    deviceManager.Reset();
-    MFShutdown();
-    if (uninitializeCom) {
-        CoUninitialize();
-    }
-}
-
-long EncoderManager::run_encode_loop(
-    void* transformPtr,
-    bool isAsync,
-    bool usingDxgiManager,
-    uint32_t width,
-    uint32_t height,
-    uint32_t fps,
-    uint64_t& encodedFrameCount)
-{
-    auto* transform = static_cast<IMFTransform*>(transformPtr);
-    HRESULT hr = S_OK;
-    std::map<int64_t, EncodeTiming> encodeTimings;
-    ComPtr<ID3D11Texture2D> fallbackStagingTexture;
-    if (isAsync) {
-        ComPtr<IMFMediaEventGenerator> eventGenerator;
-        hr = transform->QueryInterface(IID_PPV_ARGS(&eventGenerator));
-        bool needInput = false;
-        bool drainSent = false;
-        bool drainComplete = false;
-
-        while (SUCCEEDED(hr) && !drainComplete) {
-            bool receivedEvent = false;
-            for (;;) {
-                ComPtr<IMFMediaEvent> event;
-                const HRESULT eventResult = eventGenerator->GetEvent(
-                    MF_EVENT_FLAG_NO_WAIT,
-                    &event);
-                if (eventResult == MF_E_NO_EVENTS_AVAILABLE) {
-                    break;
-                }
-                if (FAILED(eventResult)) {
-                    hr = eventResult;
-                    break;
-                }
-                receivedEvent = true;
-
-                MediaEventType eventType;
-                hr = event->GetType(&eventType);
-                if (FAILED(hr)) {
-                    break;
-                }
-                if (eventType == METransformNeedInput) {
-                    needInput = true;
-                } else if (eventType == METransformHaveOutput) {
-                    SD_EncodedFrameCallback callback;
-                    void* userData;
-                    {
-                        std::lock_guard<std::mutex> lock(mutex_);
-                        callback = callback_;
-                        userData = callback_user_data_;
-                    }
-                    hr = DrainOutput(
-                        transform,
-                        width,
-                        height,
-                        fps,
-                        encodeTimings,
-                        callback,
-                        userData,
-                        encodedFrameCount);
-                    if (FAILED(hr)) {
-                        LogHResult(L"EncoderManager: async DrainOutput failed", hr);
-                        break;
-                    }
-                } else if (eventType == METransformDrainComplete) {
-                    drainComplete = true;
-                } else if (eventType == MEError) {
-                    HRESULT eventStatus = S_OK;
-                    hr = event->GetStatus(&eventStatus);
-                    if (SUCCEEDED(hr)) {
-                        hr = eventStatus;
-                    }
-                    LogHResult(L"EncoderManager: async MFT MEError", hr);
-                    break;
-                }
-            }
-            if (FAILED(hr) || drainComplete) {
-                break;
-            }
-
-            Frame frame;
-            bool haveFrame = false;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (needInput && !frames_.empty()) {
-                    frame = std::move(frames_.front());
-                    frames_.pop_front();
-                    frame.dequeued_at = std::chrono::steady_clock::now();
-                    haveFrame = true;
-                    needInput = false;
-                }
-            }
-            if (haveFrame) {
-                ComPtr<IMFSample> inputSample;
-                hr = CreateInputSample(
-                    frame.gpu_texture,
-                    frame.pixels,
-                    frame.is_nv12,
-                    usingDxgiManager,
-                    width,
-                    height,
-                    frame.presentation_time,
-                    fps,
-                    fallbackStagingTexture,
-                    inputSample);
-                const auto encodeStartedAt = std::chrono::steady_clock::now();
-                const auto encodeStartedWallClock =
-                    std::chrono::system_clock::now();
-                if (SUCCEEDED(hr)) {
-                    hr = SubmitInput(
-                        transform,
-                        inputSample.Get(),
-                        frame.presentation_time);
-                    if (SUCCEEDED(hr)) {
-                        encodeTimings[frame.presentation_time] = {
-                            frame.enqueued_at,
-                            frame.dequeued_at,
-                            encodeStartedAt,
-                            encodeStartedWallClock,
-                            frame.queue_depth,
-                            frame.queue_drop_count};
-                    }
-                }
-                if (hr == MF_E_NOTACCEPTING) {
-                    hr = S_OK;
-                    needInput = false;
-                }
-                if (FAILED(hr)) {
-                    break;
-                }
-            }
-
-            bool queueEmpty = false;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                queueEmpty = frames_.empty();
-            }
-            if (!running_ && queueEmpty && !drainSent) {
-                hr = transform->ProcessMessage(
-                    MFT_MESSAGE_NOTIFY_END_OF_STREAM,
-                    0);
-                if (SUCCEEDED(hr)) {
-                    hr = transform->ProcessMessage(
-                        MFT_MESSAGE_COMMAND_DRAIN,
-                        0);
-                }
-                drainSent = SUCCEEDED(hr);
-            }
-
-            if (SUCCEEDED(hr) && !receivedEvent && !haveFrame) {
-                std::unique_lock<std::mutex> lock(mutex_);
-                condition_.wait_for(
-                    lock,
-                    std::chrono::milliseconds(1),
-                    [this, needInput] {
-                        return !running_ || (needInput && !frames_.empty());
-                    });
-            }
-        }
-    } else {
-        for (;;) {
-            Frame frame;
-            {
-                std::unique_lock<std::mutex> lock(mutex_);
-                condition_.wait(lock, [this] {
-                    return !running_ || !frames_.empty();
-                });
-                if (!running_ && frames_.empty()) {
-                    break;
-                }
-                frame = std::move(frames_.front());
-                frames_.pop_front();
-                frame.dequeued_at = std::chrono::steady_clock::now();
-            }
-
-            ComPtr<IMFSample> inputSample;
-            hr = CreateInputSample(
-                frame.gpu_texture,
-                frame.pixels,
-                frame.is_nv12,
-                usingDxgiManager,
-                width,
-                height,
-                frame.presentation_time,
-                fps,
-                fallbackStagingTexture,
-                inputSample);
-            if (SUCCEEDED(hr)) {
-                const auto encodeStartedAt = std::chrono::steady_clock::now();
-                const auto encodeStartedWallClock =
-                    std::chrono::system_clock::now();
-                hr = SubmitInput(
-                    transform,
-                    inputSample.Get(),
-                    frame.presentation_time);
-                if (SUCCEEDED(hr)) {
-                    encodeTimings[frame.presentation_time] = {
-                        frame.enqueued_at,
-                        frame.dequeued_at,
-                        encodeStartedAt,
-                        encodeStartedWallClock,
-                        frame.queue_depth,
-                        frame.queue_drop_count};
-                }
-            }
-            if (hr == MF_E_NOTACCEPTING) {
-                SD_EncodedFrameCallback callback;
-                void* userData;
-                {
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    callback = callback_;
-                    userData = callback_user_data_;
-                }
-                hr = DrainOutput(
-                    transform,
-                    width,
-                    height,
-                    fps,
-                    encodeTimings,
-                    callback,
-                    userData,
-                    encodedFrameCount);
-                if (SUCCEEDED(hr)) {
-                    const auto encodeStartedAt = std::chrono::steady_clock::now();
-                    const auto encodeStartedWallClock =
-                        std::chrono::system_clock::now();
-                    hr = SubmitInput(
-                        transform,
-                        inputSample.Get(),
-                        frame.presentation_time);
-                    if (SUCCEEDED(hr)) {
-                        encodeTimings[frame.presentation_time] = {
-                            frame.enqueued_at,
-                            frame.dequeued_at,
-                            encodeStartedAt,
-                            encodeStartedWallClock,
-                            frame.queue_depth,
-                            frame.queue_drop_count};
-                    }
-                }
-            }
-            if (SUCCEEDED(hr)) {
-                SD_EncodedFrameCallback callback;
-                void* userData;
-                {
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    callback = callback_;
-                    userData = callback_user_data_;
-                }
-                hr = DrainOutput(
-                    transform,
-                    width,
-                    height,
-                    fps,
-                    encodeTimings,
-                    callback,
-                    userData,
-                    encodedFrameCount);
-            }
-            if (FAILED(hr)) {
-                LogHResult(L"EncoderManager: sync MFT frame processing failed", hr);
-                break;
-            }
-        }
-
-        if (SUCCEEDED(hr)) {
-            transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-            transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
-            SD_EncodedFrameCallback callback;
-            void* userData;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                callback = callback_;
-                userData = callback_user_data_;
-            }
-            const HRESULT drainResult = DrainOutput(
-                transform,
-                width,
-                height,
-                fps,
-                encodeTimings,
-                callback,
-                userData,
-                encodedFrameCount);
-            if (FAILED(drainResult)) {
-                hr = drainResult;
-            }
-        }
-    }
-
-    return hr;
 }
