@@ -240,7 +240,7 @@ void ApplyCodecSettings(
     value.ulVal = maxBitRate;
     codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &value);
 
-    value.ulVal = (std::max)(fps * 2, 1u);
+    value.ulVal = (std::max)(fps * 5, 1u);
     const HRESULT keyframeIntervalResult = codecApi->SetValue(
         &CODECAPI_AVEncVideoMaxKeyframeDistance,
         &value);
@@ -284,7 +284,7 @@ HRESULT ConfigureTransform(
             reinterpret_cast<ULONG_PTR>(deviceManager));
     }
 
-    constexpr UINT32 kAverageBitRate = 10000000;
+    constexpr UINT32 kAverageBitRate = 8000000;
     constexpr UINT32 kMaxBitRate = kAverageBitRate * 3 / 2;
 
     // Set low-latency and B-frame properties before SetOutputType/SetInputType
@@ -708,25 +708,35 @@ HRESULT DrainOutput(
         return hr;
     }
 
+    ComPtr<IMFSample> reusableSample;
+    ComPtr<IMFMediaBuffer> reusableBuffer;
+
     for (;;) {
         ComPtr<IMFSample> outputSample;
         if ((streamInfo.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) == 0) {
-            const DWORD sampleSize = std::max<DWORD>(
-                streamInfo.cbSize,
-                static_cast<DWORD>(std::max<uint64_t>(
-                    1024 * 1024,
-                    static_cast<uint64_t>(width) * height)));
-            ComPtr<IMFMediaBuffer> outputBuffer;
-            hr = MFCreateMemoryBuffer(sampleSize, &outputBuffer);
-            if (SUCCEEDED(hr)) {
-                hr = MFCreateSample(&outputSample);
+            if (!reusableSample || !reusableBuffer) {
+                const DWORD sampleSize = std::max<DWORD>(
+                    streamInfo.cbSize,
+                    static_cast<DWORD>(std::max<uint64_t>(
+                        1024 * 1024,
+                        static_cast<uint64_t>(width) * height)));
+                hr = MFCreateMemoryBuffer(sampleSize, &reusableBuffer);
+                if (SUCCEEDED(hr)) {
+                    hr = MFCreateSample(&reusableSample);
+                }
+                if (SUCCEEDED(hr)) {
+                    hr = reusableSample->AddBuffer(reusableBuffer.Get());
+                }
+                if (FAILED(hr)) {
+                    return hr;
+                }
+            } else {
+                hr = reusableBuffer->SetCurrentLength(0);
+                if (FAILED(hr)) {
+                    return hr;
+                }
             }
-            if (SUCCEEDED(hr)) {
-                hr = outputSample->AddBuffer(outputBuffer.Get());
-            }
-            if (FAILED(hr)) {
-                return hr;
-            }
+            outputSample = reusableSample;
         }
 
         MFT_OUTPUT_DATA_BUFFER output{};
@@ -779,6 +789,8 @@ HRESULT DrainOutput(
             if (FAILED(hr)) {
                 return hr;
             }
+            reusableSample.Reset();
+            reusableBuffer.Reset();
             continue;
         }
         if (FAILED(hr)) {
