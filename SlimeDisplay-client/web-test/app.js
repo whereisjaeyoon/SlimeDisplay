@@ -356,6 +356,12 @@ async function connect() {
 
 function configureJitterBuffer(receiver) {
   const targetMs = Number(ui.jitterBufferTarget.value);
+  if ("playoutDelayHint" in receiver) {
+    try {
+      receiver.playoutDelayHint = targetMs / 1000;
+    } catch (_) {
+    }
+  }
   if (!("jitterBufferTarget" in receiver)) return;
   try {
     receiver.jitterBufferTarget = targetMs;
@@ -459,8 +465,8 @@ function startReceiverStats() {
         `Ping ${ping}`,
         `Decode ${decodeMs}`,
         `JB 1s ${intervalAverageDelayMs(currentStats.jitterBufferDelay, emitted, previousStats?.jitterBufferDelay, previousStats?.emitted)}`,
-        `Target ${averageDelayMs(currentStats.jitterBufferTargetDelay, emitted)}`,
-        `Min ${averageDelayMs(currentStats.jitterBufferMinimumDelay, emitted)}`,
+        `Target ${intervalAverageDelayMs(currentStats.jitterBufferTargetDelay, emitted, previousStats?.jitterBufferTargetDelay, previousStats?.emitted)}`,
+        `Min ${intervalAverageDelayMs(currentStats.jitterBufferMinimumDelay, emitted, previousStats?.jitterBufferMinimumDelay, previousStats?.emitted)}`,
         `Jitter ${jitter}`,
         `${intervalMbps(currentStats.bytesReceived, currentStats.timestamp, previousStats?.bytesReceived, previousStats?.timestamp)}`,
         `Lost ${inboundVideo.packetsLost ?? "—"}`,

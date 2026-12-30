@@ -56,6 +56,10 @@ Microsoft::WRL::ComPtr<ID3D11Device> CreateSharedD3D11Device(
     if (SUCCEEDED(device.As(&multithread))) {
         multithread->SetMultithreadProtected(TRUE);
     }
+    Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
+    if (SUCCEEDED(device.As(&dxgiDevice))) {
+        dxgiDevice->SetGPUThreadPriority(1);
+    }
     return device;
 }
 

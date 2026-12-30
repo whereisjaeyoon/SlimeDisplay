@@ -519,6 +519,7 @@ void CaptureManager::run(
     FrameCallback callback)
 {
     TimerResolutionGuard timerResolutionGuard;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     MonitorSearch search{&deviceName, {}, false};
     EnumDisplayMonitors(
         nullptr,

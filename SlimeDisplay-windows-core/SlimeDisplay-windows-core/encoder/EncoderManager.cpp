@@ -1024,6 +1024,7 @@ void EncoderManager::run(
     ComPtr<ID3D11Device> sharedDevice)
 {
     TimerResolutionGuard timerResolutionGuard;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool uninitializeCom = SUCCEEDED(comResult);
     if (FAILED(comResult) && comResult != RPC_E_CHANGED_MODE) {
