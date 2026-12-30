@@ -45,7 +45,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Run]
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""SlimeDisplay Server"" dir=in action=allow protocol=TCP localport=8080"; Flags: runhidden; Tasks: firewall
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Verb: "runas"; Flags: nowait postinstall skipifsilent shellexec
 
 [UninstallRun]
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""SlimeDisplay Server"""; Flags: runhidden; RunOnceId: "RemoveFirewallRule"
