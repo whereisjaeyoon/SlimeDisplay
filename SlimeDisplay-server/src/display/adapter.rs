@@ -199,7 +199,44 @@ mod native {
 
     #[cfg(windows)]
     impl NativeAdapter {
+        fn ensure_vdd_hardware_cursor_disabled() {
+            const VDD_SETTINGS_PATH: &str = r"C:\VirtualDisplayDriver\vdd_settings.xml";
+            let Ok(contents) = std::fs::read_to_string(VDD_SETTINGS_PATH) else {
+                return;
+            };
+            let lower = contents.to_ascii_lowercase();
+            let Some(start) = lower.find("<hardwarecursor>") else {
+                return;
+            };
+            let after_open = start + "<hardwarecursor>".len();
+            let Some(end_rel) = lower[after_open..].find("</hardwarecursor>") else {
+                return;
+            };
+            let value_end = after_open + end_rel;
+            let current_value = contents[after_open..value_end].trim();
+            if current_value.eq_ignore_ascii_case("false")
+                && &contents[start..value_end + "</hardwarecursor>".len()]
+                    == "<HardwareCursor>false</HardwareCursor>"
+            {
+                return;
+            }
+            let close_end = value_end + "</hardwarecursor>".len();
+            let mut updated = String::with_capacity(contents.len() + 8);
+            updated.push_str(&contents[..start]);
+            updated.push_str("<HardwareCursor>false</HardwareCursor>");
+            updated.push_str(&contents[close_end..]);
+            match std::fs::write(VDD_SETTINGS_PATH, updated) {
+                Ok(()) => {
+                    tracing::info!("updated C:\\VirtualDisplayDriver\\vdd_settings.xml: HardwareCursor=false");
+                }
+                Err(err) => {
+                    warn!(error = %err, "failed to update HardwareCursor in vdd_settings.xml");
+                }
+            }
+        }
+
         fn ensure_windows_vdd_enabled(&mut self) -> Result<(), SdError> {
+            Self::ensure_vdd_hardware_cursor_disabled();
             match self.vdd_manager.status() {
                 Ok(info) if info.is_enabled => Ok(()),
                 Ok(_) => match self.vdd_manager.enable() {

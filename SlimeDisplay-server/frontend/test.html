@@ -637,7 +637,15 @@
 
     const $ = (id) => document.getElementById(id);
     const tokenInput = $("token");
-    tokenInput.value = localStorage.getItem("slimedisplay-token") || "";
+    const urlParams = new URLSearchParams(location.search);
+    const urlToken = urlParams.get("token");
+    if (urlToken) {
+      localStorage.setItem("slimedisplay-token", urlToken);
+      urlParams.delete("token");
+      const cleanQuery = urlParams.toString();
+      history.replaceState(null, "", location.pathname + (cleanQuery ? `?${cleanQuery}` : "") + location.hash);
+    }
+    tokenInput.value = urlToken || localStorage.getItem("slimedisplay-token") || "";
 
     let currentLang = localStorage.getItem("slimedisplay-lang") || "ko";
     let currentTheme = localStorage.getItem("slimedisplay-theme") || "dark";

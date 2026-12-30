@@ -104,7 +104,7 @@ impl Default for StarterApp {
     fn default() -> Self {
         Self {
             port: "8080".to_owned(),
-            token: "local-dev-token".to_owned(),
+            token: String::new(),
             show_token: false,
             child: None,
             status_text: "Ready".to_owned(),
@@ -251,7 +251,12 @@ impl StarterApp {
 
     fn open_console(&self) {
         let port = self.port.trim();
-        let url = format!("http://127.0.0.1:{port}/");
+        let token = self.token.trim();
+        let url = if token.is_empty() {
+            format!("http://127.0.0.1:{port}/")
+        } else {
+            format!("http://127.0.0.1:{port}/?token={}", percent_encode(token))
+        };
         #[cfg(windows)]
         let _ = Command::new("cmd").args(["/C", "start", "", &url]).spawn();
         #[cfg(target_os = "macos")]
@@ -448,6 +453,22 @@ impl eframe::App for StarterApp {
                 });
             });
     }
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "%{byte:02X}");
+            }
+        }
+    }
+    out
 }
 
 fn resolve_server_binary() -> PathBuf {
