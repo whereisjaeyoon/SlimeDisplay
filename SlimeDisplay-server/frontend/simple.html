@@ -212,13 +212,17 @@
     </section>
 
     <section class="card">
-      <h2 data-i18n="sec_stream">가상 디스플레이 · 스트리밍 (FHD 60Hz)</h2>
+      <h2 data-i18n="sec_stream">가상 디스플레이 · 스트리밍 (FHD)</h2>
       <div class="status-line">
         <div>
           <p id="stream-state" class="big">—</p>
           <div id="stream-detail" class="muted">1920 × 1080 · 60 Hz</div>
         </div>
         <div class="row">
+          <div class="seg" role="group" aria-label="FPS">
+            <button id="fps-60" type="button">60Hz</button>
+            <button id="fps-120" type="button">120Hz</button>
+          </div>
           <button id="btn-start" class="primary" data-i18n="btn_start">스트림 준비 / 시작</button>
           <button id="btn-stop" class="danger" disabled data-i18n="btn_stop">중지</button>
         </div>
@@ -351,7 +355,7 @@
         btn_copy: "복사",
         lbl_token: "비밀번호 (토큰)",
         btn_save: "적용",
-        sec_stream: "가상 디스플레이 · 스트리밍 (FHD 60Hz)",
+        sec_stream: "가상 디스플레이 · 스트리밍 (FHD)",
         btn_start: "스트림 준비 / 시작",
         btn_stop: "중지",
         sec_vdd_missing: "Windows VDD 드라이버 필요",
@@ -367,7 +371,7 @@
         btn_copy: "Copy",
         lbl_token: "Password (Token)",
         btn_save: "Apply",
-        sec_stream: "Virtual Display · Stream (FHD 60Hz)",
+        sec_stream: "Virtual Display · Stream (FHD)",
         btn_start: "Start Stream",
         btn_stop: "Stop",
         sec_vdd_missing: "Windows VDD Required",
@@ -391,9 +395,20 @@
     tokenInput.value = urlToken || localStorage.getItem("slimedisplay-token") || "";
     let currentLang = localStorage.getItem("slimedisplay-lang") || "ko";
     let currentTheme = localStorage.getItem("slimedisplay-theme") || "dark";
+    let selectedFps = Number(localStorage.getItem("slimedisplay-simple-fps")) === 120 ? 120 : 60;
     let lastDevice = null, lastDisplay = null;
 
     function t(key) { return I18N[currentLang][key] ?? key; }
+
+    function applyFps(fps) {
+      selectedFps = fps === 120 ? 120 : 60;
+      localStorage.setItem("slimedisplay-simple-fps", String(selectedFps));
+      $("fps-60").classList.toggle("active", selectedFps === 60);
+      $("fps-120").classList.toggle("active", selectedFps === 120);
+      if (!lastDisplay || !lastDisplay.info) {
+        $("stream-detail").textContent = `1920 × 1080 · ${selectedFps} Hz`;
+      }
+    }
 
     function applyTheme(theme) {
       currentTheme = theme === "light" ? "light" : "dark";
@@ -450,7 +465,9 @@
       $("stream-state").textContent = streaming ? t("streaming") : hasDisplay ? t("ready_display") : t("ready_idle");
       $("stream-detail").textContent = display.info
         ? `${display.info.width} × ${display.info.height} · ${display.info.refresh_rate} Hz`
-        : "1920 × 1080 · 60 Hz";
+        : `1920 × 1080 · ${selectedFps} Hz`;
+      $("fps-60").disabled = hasDisplay || streaming;
+      $("fps-120").disabled = hasDisplay || streaming;
       $("btn-start").disabled = streaming;
       $("btn-stop").disabled = !hasDisplay && !streaming;
     }
@@ -481,7 +498,7 @@
           await request("/api/display", {
             method: "POST",
             auth: true,
-            body: JSON.stringify({ width: 1920, height: 1080, fps: 60 }),
+            body: JSON.stringify({ width: 1920, height: 1080, fps: selectedFps }),
           });
         }
         const updated = await request("/api/display");
@@ -523,6 +540,8 @@
       } catch {}
     };
 
+    $("fps-60").onclick = () => applyFps(60);
+    $("fps-120").onclick = () => applyFps(120);
     $("theme-dark").onclick = () => applyTheme("dark");
     $("theme-light").onclick = () => applyTheme("light");
     $("lang-ko").onclick = () => applyLang("ko");
@@ -530,6 +549,7 @@
 
     applyTheme(currentTheme);
     applyLang(currentLang);
+    applyFps(selectedFps);
     updateQr(null);
     refresh();
     setInterval(refresh, 5000);

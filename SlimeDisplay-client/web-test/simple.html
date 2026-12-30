@@ -177,9 +177,13 @@
 
     <section class="connect-bar">
       <input id="token" type="password" autocomplete="off" data-i18n-placeholder="ph_token" placeholder="비밀번호 (토큰) 입력">
-      <button id="connect" class="primary" data-i18n="btn_connect">연결 (FHD 60Hz)</button>
+      <div class="seg" role="group" aria-label="FPS">
+        <button id="fps-60" type="button">60Hz</button>
+        <button id="fps-120" type="button">120Hz</button>
+      </div>
+      <button id="connect" class="primary" data-i18n="btn_connect">연결 (FHD)</button>
       <button id="disconnect" class="danger" disabled data-i18n="btn_disconnect">연결 해제</button>
-      <span class="badge">1920×1080 · 60Hz</span>
+      <span id="fps-badge" class="badge">1920×1080 · 60Hz</span>
     </section>
 
     <section id="viewer" class="viewer">
@@ -196,7 +200,7 @@
       ko: {
         nav_detailed: "상세 모드",
         ph_token: "비밀번호 (토큰) 입력",
-        btn_connect: "연결 (FHD 60Hz)",
+        btn_connect: "연결 (FHD)",
         btn_disconnect: "연결 해제",
         btn_fullscreen: "전체 화면",
         btn_fullscreen_exit: "전체 화면 종료",
@@ -211,7 +215,7 @@
       en: {
         nav_detailed: "DETAILED",
         ph_token: "Enter password (token)",
-        btn_connect: "Connect (FHD 60Hz)",
+        btn_connect: "Connect (FHD)",
         btn_disconnect: "Disconnect",
         btn_fullscreen: "Fullscreen",
         btn_fullscreen_exit: "Exit Fullscreen",
@@ -233,11 +237,20 @@
 
     let currentLang = localStorage.getItem("slimedisplay-lang") || "ko";
     let currentTheme = localStorage.getItem("slimedisplay-theme") || "dark";
+    let selectedFps = Number(localStorage.getItem("slimedisplay-simple-fps")) === 120 ? 120 : 60;
     let socket = null;
     let peer = null;
     let sessionId = null;
 
     function t(key) { return I18N[currentLang][key] ?? key; }
+
+    function applyFps(fps) {
+      selectedFps = fps === 120 ? 120 : 60;
+      localStorage.setItem("slimedisplay-simple-fps", String(selectedFps));
+      $("fps-60").classList.toggle("active", selectedFps === 60);
+      $("fps-120").classList.toggle("active", selectedFps === 120);
+      $("fps-badge").textContent = `1920×1080 · ${selectedFps}Hz`;
+    }
 
     function applyTheme(theme) {
       currentTheme = theme === "light" ? "light" : "dark";
@@ -290,6 +303,8 @@
       $("placeholder").textContent = t("placeholder_wait");
       $("connect").disabled = false;
       $("disconnect").disabled = true;
+      $("fps-60").disabled = false;
+      $("fps-120").disabled = false;
       setStatus(t("status_idle"));
     }
 
@@ -299,7 +314,7 @@
         await api("/api/display", {
           method: "POST",
           auth: true,
-          body: JSON.stringify({ width: 1920, height: 1080, fps: 60 }),
+          body: JSON.stringify({ width: 1920, height: 1080, fps: selectedFps }),
         });
       }
       const updated = await api("/api/display");
@@ -317,6 +332,8 @@
       localStorage.setItem("slimedisplay-test-token", token);
       closeSession(false);
       $("connect").disabled = true;
+      $("fps-60").disabled = true;
+      $("fps-120").disabled = true;
       $("placeholder").textContent = t("placeholder_preparing");
       setStatus(t("status_connecting"));
 
@@ -325,6 +342,8 @@
         await ensureDisplayAndStream();
       } catch (err) {
         $("connect").disabled = false;
+        $("fps-60").disabled = false;
+        $("fps-120").disabled = false;
         $("placeholder").textContent = t("placeholder_wait");
         setStatus(err.message, { error: true });
         return;
@@ -408,6 +427,8 @@
     document.addEventListener("fullscreenchange", updateFullscreenButton);
     document.addEventListener("webkitfullscreenchange", updateFullscreenButton);
 
+    $("fps-60").onclick = () => applyFps(60);
+    $("fps-120").onclick = () => applyFps(120);
     $("theme-dark").onclick = () => applyTheme("dark");
     $("theme-light").onclick = () => applyTheme("light");
     $("lang-ko").onclick = () => applyLang("ko");
@@ -415,6 +436,7 @@
 
     applyTheme(currentTheme);
     applyLang(currentLang);
+    applyFps(selectedFps);
   </script>
 </body>
 </html>
