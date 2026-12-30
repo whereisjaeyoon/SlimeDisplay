@@ -459,11 +459,12 @@ function startReceiverStats() {
         previousStats?.framesDecoded,
         1
       );
+      const decoderImpl = inboundVideo.decoderImplementation || "—";
       const jitter = Number.isFinite(inboundVideo.jitter) ? `${(inboundVideo.jitter * 1000).toFixed(0)} ms` : "—";
       ui.receiverStats.textContent = [
         `${fps} FPS`,
         `Ping ${ping}`,
-        `Decode ${decodeMs}`,
+        `Decode ${decodeMs} (${decoderImpl})`,
         `JB 1s ${intervalAverageDelayMs(currentStats.jitterBufferDelay, emitted, previousStats?.jitterBufferDelay, previousStats?.emitted)}`,
         `Target ${intervalAverageDelayMs(currentStats.jitterBufferTargetDelay, emitted, previousStats?.jitterBufferTargetDelay, previousStats?.emitted)}`,
         `Min ${intervalAverageDelayMs(currentStats.jitterBufferMinimumDelay, emitted, previousStats?.jitterBufferMinimumDelay, previousStats?.emitted)}`,

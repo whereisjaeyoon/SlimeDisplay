@@ -215,23 +215,30 @@ void ApplyCodecSettings(
     value.ulVal = 0;
     codecApi->SetValue(&kQualityVsSpeedCodecProperty, &value);
 
+    bool usingCbr = false;
     if (!safeMode) {
         value.ulVal = eAVEncCommonRateControlMode_LowDelayVBR;
         if (FAILED(codecApi->SetValue(&kRateControlModeCodecProperty, &value))) {
             value.ulVal = eAVEncCommonRateControlMode_CBR;
-            codecApi->SetValue(&kRateControlModeCodecProperty, &value);
+            if (SUCCEEDED(codecApi->SetValue(&kRateControlModeCodecProperty, &value))) {
+                usingCbr = true;
+            }
         }
     } else {
         value.ulVal = eAVEncCommonRateControlMode_CBR;
-        codecApi->SetValue(&kRateControlModeCodecProperty, &value);
+        if (SUCCEEDED(codecApi->SetValue(&kRateControlModeCodecProperty, &value))) {
+            usingCbr = true;
+        }
     }
 
-    value.ulVal = averageBitRate;
-    codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &value);
+    if (usingCbr) {
+        value.ulVal = averageBitRate;
+        codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &value);
+        value.ulVal = averageBitRate / 4;
+        codecApi->SetValue(&CODECAPI_AVEncCommonBufferSize, &value);
+    }
     value.ulVal = maxBitRate;
     codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &value);
-    value.ulVal = averageBitRate / 4;
-    codecApi->SetValue(&CODECAPI_AVEncCommonBufferSize, &value);
 
     value.ulVal = (std::max)(fps * 2, 1u);
     const HRESULT keyframeIntervalResult = codecApi->SetValue(
