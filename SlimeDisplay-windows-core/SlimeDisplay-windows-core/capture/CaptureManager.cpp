@@ -293,12 +293,10 @@ HRESULT CaptureDxgiFrame(
     uint32_t height,
     UINT timeoutMilliseconds,
     bool& hasCapturedFirstFrame,
-    int64_t& presentQpc,
     ComPtr<ID3D11Texture2D>& gpuTexture,
     std::vector<uint8_t>& pixels,
     bool& isNv12)
 {
-    presentQpc = 0;
     gpuTexture.Reset();
     DXGI_OUTDUPL_FRAME_INFO frameInfo{};
     ComPtr<IDXGIResource> desktopResource;
@@ -317,7 +315,6 @@ HRESULT CaptureDxgiFrame(
         const HRESULT releaseResult = resources.duplication->ReleaseFrame();
         return FAILED(releaseResult) ? releaseResult : S_FALSE;
     }
-    presentQpc = frameInfo.LastPresentTime.QuadPart;
 
     ComPtr<ID3D11Texture2D> desktopTexture;
     hr = desktopResource.As(&desktopTexture);
@@ -614,10 +611,6 @@ void CaptureManager::run(
         static_cast<UINT>((std::max)(1u, 1000u / fps));
     auto nextFrame = startTime;
     bool hasCapturedFirstFrame = false;
-    LARGE_INTEGER qpcFrequency{};
-    QueryPerformanceFrequency(&qpcFrequency);
-    int64_t firstPresentQpc = 0;
-    bool hasFirstPresentQpc = false;
     auto previousCaptureTimestamp100ns = int64_t{0};
     bool hasPreviousCaptureTimestamp = false;
     auto previousCallbackStartedAt = std::chrono::steady_clock::time_point{};
@@ -627,7 +620,6 @@ void CaptureManager::run(
             ? std::chrono::steady_clock::now()
             : std::chrono::steady_clock::time_point{};
         ComPtr<ID3D11Texture2D> gpuTexture;
-        int64_t presentQpc = 0;
         bool isNv12 = false;
         if (useDxgi) {
             const HRESULT result = CaptureDxgiFrame(
@@ -636,7 +628,6 @@ void CaptureManager::run(
                 height,
                 acquireTimeoutMilliseconds,
                 hasCapturedFirstFrame,
-                presentQpc,
                 gpuTexture,
                 pixels,
                 isNv12);
@@ -684,21 +675,9 @@ void CaptureManager::run(
 
         const auto elapsed =
             std::chrono::steady_clock::now() - startTime;
-        int64_t presentationTime =
+        const int64_t presentationTime =
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 elapsed).count() / 100;
-        if (useDxgi && presentQpc > 0 && qpcFrequency.QuadPart > 0) {
-            if (!hasFirstPresentQpc) {
-                firstPresentQpc = presentQpc;
-                hasFirstPresentQpc = true;
-            }
-            const int64_t deltaQpc = presentQpc - firstPresentQpc;
-            if (deltaQpc >= 0) {
-                presentationTime = static_cast<int64_t>(
-                    (static_cast<long double>(deltaQpc) * 10000000.0L) /
-                    static_cast<long double>(qpcFrequency.QuadPart));
-            }
-        }
         const bool hasCaptureInterval = hasPreviousCaptureTimestamp;
         double captureIntervalMilliseconds = 0.0;
         if (frameTraceEnabled) {
