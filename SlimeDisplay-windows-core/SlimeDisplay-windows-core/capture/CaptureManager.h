@@ -2,6 +2,9 @@
 
 #include "slimedisplay_types.h"
 
+#include <d3d11.h>
+#include <wrl/client.h>
+
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -13,8 +16,14 @@
 
 class CaptureManager {
 public:
-    using FrameCallback =
-        std::function<void(const std::vector<uint8_t>&, bool, int64_t)>;
+    struct CapturedFrame {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> gpu_texture;
+        const std::vector<uint8_t>* cpu_pixels = nullptr;
+        bool is_nv12 = false;
+        int64_t presentation_time = 0;
+    };
+
+    using FrameCallback = std::function<void(const CapturedFrame&)>;
 
     ~CaptureManager();
 
@@ -23,6 +32,7 @@ public:
         uint32_t width,
         uint32_t height,
         uint32_t fps,
+        ID3D11Device* sharedDevice,
         FrameCallback callback);
     SD_Result stop();
 
@@ -32,6 +42,7 @@ private:
         uint32_t width,
         uint32_t height,
         uint32_t fps,
+        Microsoft::WRL::ComPtr<ID3D11Device> sharedDevice,
         std::vector<uint8_t> pixels,
         FrameCallback callback);
     void signal_start(SD_Result result);

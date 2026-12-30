@@ -1,6 +1,7 @@
 #include "CaptureManager.h"
 
 #include <windows.h>
+#include <mmsystem.h>
 
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -36,6 +37,24 @@ struct MonitorSearch {
     bool found;
 };
 
+constexpr size_t kNv12TexturePoolSize = 3;
+
+struct TimerResolutionGuard {
+    explicit TimerResolutionGuard(UINT periodMs = 1) noexcept
+        : period_ms_(periodMs), active_(timeBeginPeriod(periodMs) == TIMERR_NOERROR) {}
+    ~TimerResolutionGuard() {
+        if (active_) {
+            timeEndPeriod(period_ms_);
+        }
+    }
+    TimerResolutionGuard(const TimerResolutionGuard&) = delete;
+    TimerResolutionGuard& operator=(const TimerResolutionGuard&) = delete;
+
+private:
+    UINT period_ms_;
+    bool active_;
+};
+
 struct DxgiCaptureResources {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
@@ -45,9 +64,9 @@ struct DxgiCaptureResources {
     ComPtr<ID3D11VideoContext> video_context;
     ComPtr<ID3D11VideoProcessorEnumerator> processor_enumerator;
     ComPtr<ID3D11VideoProcessor> processor;
-    ComPtr<ID3D11Texture2D> nv12_texture;
-    ComPtr<ID3D11Texture2D> nv12_staging_texture;
-    ComPtr<ID3D11VideoProcessorOutputView> nv12_output_view;
+    ComPtr<ID3D11Texture2D> nv12_textures[kNv12TexturePoolSize];
+    ComPtr<ID3D11VideoProcessorOutputView> nv12_output_views[kNv12TexturePoolSize];
+    size_t nv12_pool_index = 0;
     bool nv12_enabled = false;
 };
 
@@ -78,6 +97,7 @@ HRESULT CreateDxgiCapture(
     uint32_t width,
     uint32_t height,
     uint32_t fps,
+    ID3D11Device* sharedDevice,
     DxgiCaptureResources& resources)
 {
     ComPtr<IDXGIFactory1> factory;
@@ -118,20 +138,29 @@ HRESULT CreateDxgiCapture(
             if (FAILED(hr)) {
                 return hr;
             }
-            hr = D3D11CreateDevice(
-                adapter.Get(),
-                D3D_DRIVER_TYPE_UNKNOWN,
-                nullptr,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT |
-                    D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-                nullptr,
-                0,
-                D3D11_SDK_VERSION,
-                &resources.device,
-                nullptr,
-                &resources.context);
-            if (FAILED(hr)) {
-                return hr;
+            if (sharedDevice != nullptr) {
+                resources.device = sharedDevice;
+                resources.device->GetImmediateContext(&resources.context);
+            } else {
+                hr = D3D11CreateDevice(
+                    adapter.Get(),
+                    D3D_DRIVER_TYPE_UNKNOWN,
+                    nullptr,
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT |
+                        D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                    nullptr,
+                    0,
+                    D3D11_SDK_VERSION,
+                    &resources.device,
+                    nullptr,
+                    &resources.context);
+                if (FAILED(hr)) {
+                    return hr;
+                }
+                ComPtr<ID3D10Multithread> multithread;
+                if (SUCCEEDED(resources.device.As(&multithread))) {
+                    multithread->SetMultithreadProtected(TRUE);
+                }
             }
             hr = output1->DuplicateOutput(
                 resources.device.Get(),
@@ -229,32 +258,24 @@ HRESULT CreateDxgiCapture(
                 nv12Description.Format = DXGI_FORMAT_NV12;
                 nv12Description.SampleDesc.Count = 1;
                 nv12Description.Usage = D3D11_USAGE_DEFAULT;
-                nv12Description.BindFlags = D3D11_BIND_RENDER_TARGET;
-                if (SUCCEEDED(videoHr)) {
+                nv12Description.BindFlags =
+                    D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+                for (size_t i = 0; i < kNv12TexturePoolSize && SUCCEEDED(videoHr); ++i) {
                     videoHr = resources.device->CreateTexture2D(
                         &nv12Description,
                         nullptr,
-                        &resources.nv12_texture);
-                }
-                if (SUCCEEDED(videoHr)) {
-                    nv12Description.Usage = D3D11_USAGE_STAGING;
-                    nv12Description.BindFlags = 0;
-                    nv12Description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-                    videoHr = resources.device->CreateTexture2D(
-                        &nv12Description,
-                        nullptr,
-                        &resources.nv12_staging_texture);
-                }
-                if (SUCCEEDED(videoHr)) {
-                    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outputViewDescription{};
-                    outputViewDescription.ViewDimension =
-                        D3D11_VPOV_DIMENSION_TEXTURE2D;
-                    videoHr =
-                        resources.video_device->CreateVideoProcessorOutputView(
-                            resources.nv12_texture.Get(),
-                            resources.processor_enumerator.Get(),
-                            &outputViewDescription,
-                            &resources.nv12_output_view);
+                        &resources.nv12_textures[i]);
+                    if (SUCCEEDED(videoHr)) {
+                        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outputViewDescription{};
+                        outputViewDescription.ViewDimension =
+                            D3D11_VPOV_DIMENSION_TEXTURE2D;
+                        videoHr =
+                            resources.video_device->CreateVideoProcessorOutputView(
+                                resources.nv12_textures[i].Get(),
+                                resources.processor_enumerator.Get(),
+                                &outputViewDescription,
+                                &resources.nv12_output_views[i]);
+                    }
                 }
                 resources.nv12_enabled = SUCCEEDED(videoHr);
             }
@@ -271,9 +292,12 @@ HRESULT CaptureDxgiFrame(
     uint32_t width,
     uint32_t height,
     UINT timeoutMilliseconds,
+    bool& hasCapturedFirstFrame,
+    ComPtr<ID3D11Texture2D>& gpuTexture,
     std::vector<uint8_t>& pixels,
     bool& isNv12)
 {
+    gpuTexture.Reset();
     DXGI_OUTDUPL_FRAME_INFO frameInfo{};
     ComPtr<IDXGIResource> desktopResource;
     HRESULT hr = resources.duplication->AcquireNextFrame(
@@ -287,9 +311,18 @@ HRESULT CaptureDxgiFrame(
         return hr;
     }
 
+    if (hasCapturedFirstFrame && frameInfo.LastPresentTime.QuadPart == 0) {
+        const HRESULT releaseResult = resources.duplication->ReleaseFrame();
+        return FAILED(releaseResult) ? releaseResult : S_FALSE;
+    }
+
     ComPtr<ID3D11Texture2D> desktopTexture;
     hr = desktopResource.As(&desktopTexture);
     if (SUCCEEDED(hr) && resources.nv12_enabled) {
+        const size_t poolIndex = resources.nv12_pool_index;
+        resources.nv12_pool_index =
+            (resources.nv12_pool_index + 1) % kNv12TexturePoolSize;
+
         ComPtr<ID3D11VideoProcessorInputView> inputView;
         D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inputViewDescription{};
         inputViewDescription.ViewDimension =
@@ -305,48 +338,16 @@ HRESULT CaptureDxgiFrame(
             stream.pInputSurface = inputView.Get();
             hr = resources.video_context->VideoProcessorBlt(
                 resources.processor.Get(),
-                resources.nv12_output_view.Get(),
+                resources.nv12_output_views[poolIndex].Get(),
                 0,
                 1,
                 &stream);
         }
         if (SUCCEEDED(hr)) {
-            resources.context->CopyResource(
-                resources.nv12_staging_texture.Get(),
-                resources.nv12_texture.Get());
-            D3D11_MAPPED_SUBRESOURCE mapped{};
-            hr = resources.context->Map(
-                resources.nv12_staging_texture.Get(),
-                0,
-                D3D11_MAP_READ,
-                0,
-                &mapped);
-            if (SUCCEEDED(hr)) {
-                const size_t rowBytes = width;
-                const size_t ySize = static_cast<size_t>(width) * height;
-                pixels.resize(ySize + ySize / 2);
-                const auto* source =
-                    static_cast<const uint8_t*>(mapped.pData);
-                for (uint32_t row = 0; row < height; ++row) {
-                    std::memcpy(
-                        pixels.data() + static_cast<size_t>(row) * rowBytes,
-                        source + static_cast<size_t>(row) * mapped.RowPitch,
-                        rowBytes);
-                }
-                const uint8_t* sourceUv =
-                    source + static_cast<size_t>(mapped.RowPitch) * height;
-                uint8_t* destinationUv = pixels.data() + ySize;
-                for (uint32_t row = 0; row < height / 2; ++row) {
-                    std::memcpy(
-                        destinationUv + static_cast<size_t>(row) * rowBytes,
-                        sourceUv + static_cast<size_t>(row) * mapped.RowPitch,
-                        rowBytes);
-                }
-                resources.context->Unmap(
-                    resources.nv12_staging_texture.Get(),
-                    0);
-                isNv12 = true;
-            }
+            resources.context->Flush();
+            gpuTexture = resources.nv12_textures[poolIndex];
+            isNv12 = true;
+            hasCapturedFirstFrame = true;
         }
     }
 
@@ -380,6 +381,7 @@ HRESULT CaptureDxgiFrame(
                 resources.staging_texture.Get(),
                 0);
             isNv12 = false;
+            hasCapturedFirstFrame = true;
         }
     }
 
@@ -424,6 +426,7 @@ SD_Result CaptureManager::start(
     uint32_t width,
     uint32_t height,
     uint32_t fps,
+    ID3D11Device* sharedDevice,
     FrameCallback callback)
 {
     if (deviceName.empty() ||
@@ -461,6 +464,7 @@ SD_Result CaptureManager::start(
             width,
             height,
             fps,
+            ComPtr<ID3D11Device>(sharedDevice),
             std::move(pixels),
             std::move(callback));
     } catch (const std::system_error&) {
@@ -510,9 +514,11 @@ void CaptureManager::run(
     uint32_t width,
     uint32_t height,
     uint32_t fps,
+    ComPtr<ID3D11Device> sharedDevice,
     std::vector<uint8_t> pixels,
     FrameCallback callback)
 {
+    TimerResolutionGuard timerResolutionGuard;
     MonitorSearch search{&deviceName, {}, false};
     EnumDisplayMonitors(
         nullptr,
@@ -521,11 +527,17 @@ void CaptureManager::run(
         reinterpret_cast<LPARAM>(&search));
     DxgiCaptureResources dxgi;
     const bool useDxgi =
-        SUCCEEDED(CreateDxgiCapture(deviceName, width, height, fps, dxgi));
+        SUCCEEDED(CreateDxgiCapture(
+            deviceName,
+            width,
+            height,
+            fps,
+            sharedDevice.Get(),
+            dxgi));
     if (useDxgi) {
         OutputDebugStringW(
             dxgi.nv12_enabled
-                ? L"CaptureManager: GPU NV12 conversion enabled.\n"
+                ? L"CaptureManager: GPU NV12 zero-copy enabled.\n"
                 : L"CaptureManager: using BGRA CPU fallback.\n");
     }
     const bool frameTraceEnabled = FrameTraceEnabled();
@@ -597,6 +609,7 @@ void CaptureManager::run(
     const UINT acquireTimeoutMilliseconds =
         static_cast<UINT>((std::max)(1u, 1000u / fps));
     auto nextFrame = startTime;
+    bool hasCapturedFirstFrame = false;
     auto previousCaptureTimestamp100ns = int64_t{0};
     bool hasPreviousCaptureTimestamp = false;
     auto previousCallbackStartedAt = std::chrono::steady_clock::time_point{};
@@ -605,6 +618,7 @@ void CaptureManager::run(
         const auto captureAttemptStartedAt = frameTraceEnabled
             ? std::chrono::steady_clock::now()
             : std::chrono::steady_clock::time_point{};
+        ComPtr<ID3D11Texture2D> gpuTexture;
         bool isNv12 = false;
         if (useDxgi) {
             const HRESULT result = CaptureDxgiFrame(
@@ -612,6 +626,8 @@ void CaptureManager::run(
                 width,
                 height,
                 acquireTimeoutMilliseconds,
+                hasCapturedFirstFrame,
+                gpuTexture,
                 pixels,
                 isNv12);
             if (result == S_FALSE) {
@@ -650,7 +666,7 @@ void CaptureManager::run(
 
         const auto captureCompletedAt = std::chrono::steady_clock::now();
         const auto captureCompletedWallClock = std::chrono::system_clock::now();
-        if (!isNv12) {
+        if (!gpuTexture && !isNv12) {
             for (size_t alpha = 3; alpha < pixels.size(); alpha += 4) {
                 pixels[alpha] = 0xff;
             }
@@ -718,7 +734,12 @@ void CaptureManager::run(
             hasPreviousCallback = true;
         }
         try {
-            callback(pixels, isNv12, presentationTime);
+            CapturedFrame capturedFrame;
+            capturedFrame.gpu_texture = std::move(gpuTexture);
+            capturedFrame.cpu_pixels = capturedFrame.gpu_texture ? nullptr : &pixels;
+            capturedFrame.is_nv12 = isNv12;
+            capturedFrame.presentation_time = presentationTime;
+            callback(capturedFrame);
         } catch (...) {
             OutputDebugStringW(
                 L"CaptureManager: frame callback threw an exception.\n");
@@ -756,11 +777,13 @@ void CaptureManager::run(
             OutputDebugStringW(trace);
         }
 
-        nextFrame += frameInterval;
-        const auto now = std::chrono::steady_clock::now();
-        if (nextFrame < now) {
-            nextFrame = now;
+        if (!useDxgi) {
+            nextFrame += frameInterval;
+            const auto now = std::chrono::steady_clock::now();
+            if (nextFrame < now) {
+                nextFrame = now;
+            }
+            std::this_thread::sleep_until(nextFrame);
         }
-        std::this_thread::sleep_until(nextFrame);
     }
 }

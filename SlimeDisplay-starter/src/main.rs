@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use eframe::egui;
 
@@ -14,6 +14,30 @@ const FG: egui::Color32 = egui::Color32::from_rgb(0xe2, 0xe6, 0xdf);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(0x84, 0x8c, 0x82);
 const AMBER: egui::Color32 = egui::Color32::from_rgb(0xd9, 0x9b, 0x26);
 const DANGER: egui::Color32 = egui::Color32::from_rgb(0xd9, 0x5b, 0x5b);
+
+#[cfg(windows)]
+fn is_windows_vdd_installed() -> bool {
+    let vdd = slime_display_windows_vdd_manager::VddManager::new();
+    !matches!(
+        vdd.status(),
+        Err(slime_display_windows_vdd_manager::VddError::NotInstalled)
+    )
+}
+
+#[cfg(not(windows))]
+fn is_windows_vdd_installed() -> bool {
+    true
+}
+
+#[cfg(windows)]
+fn disable_windows_vdd() {
+    let vdd = slime_display_windows_vdd_manager::VddManager::new();
+    if let Ok(info) = vdd.status() {
+        if info.is_enabled {
+            let _ = vdd.disable();
+        }
+    }
+}
 
 fn main() -> eframe::Result<()> {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png"))
@@ -71,6 +95,7 @@ struct StarterApp {
     child: Option<Child>,
     status_text: String,
     is_error: bool,
+    vdd_installed: bool,
 }
 
 impl Default for StarterApp {
@@ -82,6 +107,7 @@ impl Default for StarterApp {
             child: None,
             status_text: "Ready".to_owned(),
             is_error: false,
+            vdd_installed: is_windows_vdd_installed(),
         }
     }
 }
@@ -192,6 +218,32 @@ impl StarterApp {
             let _ = child.wait();
             self.status_text = "Stopped".to_owned();
             self.is_error = false;
+        }
+        #[cfg(windows)]
+        disable_windows_vdd();
+    }
+
+    #[cfg(windows)]
+    fn install_vdd(&mut self) {
+        let cmd = Command::new("cmd")
+            .args([
+                "/C",
+                "start",
+                "SlimeDisplay VDD Installer",
+                "cmd",
+                "/C",
+                "winget install --id=VirtualDrivers.Virtual-Display-Driver -e --accept-package-agreements --accept-source-agreements || (echo. & echo winget failed or unavailable. Opening GitHub Releases... & start https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/latest & pause)",
+            ])
+            .spawn();
+        match cmd {
+            Ok(_) => {
+                self.status_text = "Installing VDD via winget...".to_owned();
+                self.is_error = false;
+            }
+            Err(err) => {
+                self.status_text = format!("VDD install failed: {err}");
+                self.is_error = true;
+            }
         }
     }
 
@@ -343,7 +395,7 @@ impl eframe::App for StarterApp {
 
                     ui.add_space(10.0);
 
-                    // Footer Status
+                    // Footer Status + VDD Install
                     let status_color = if self.is_error {
                         DANGER
                     } else if running {
@@ -351,12 +403,46 @@ impl eframe::App for StarterApp {
                     } else {
                         MUTED
                     };
-                    ui.label(
-                        egui::RichText::new(&self.status_text)
-                            .monospace()
-                            .size(11.5)
-                            .color(status_color),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(&self.status_text)
+                                .monospace()
+                                .size(11.5)
+                                .color(status_color),
+                        );
+
+                        #[cfg(windows)]
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if self.vdd_installed {
+                                    if ui
+                                        .add(egui::Button::new(
+                                            egui::RichText::new("VDD: OK")
+                                                .monospace()
+                                                .size(10.0)
+                                                .color(MUTED),
+                                        ))
+                                        .clicked()
+                                    {
+                                        self.vdd_installed = is_windows_vdd_installed();
+                                    }
+                                } else {
+                                    let vdd_btn = egui::Button::new(
+                                        egui::RichText::new("INSTALL VDD")
+                                            .monospace()
+                                            .size(10.5)
+                                            .strong()
+                                            .color(AMBER),
+                                    )
+                                    .stroke(egui::Stroke::new(1.0_f32, AMBER));
+                                    if ui.add(vdd_btn).clicked() {
+                                        self.install_vdd();
+                                    }
+                                }
+                            },
+                        );
+                    });
                 });
             });
     }

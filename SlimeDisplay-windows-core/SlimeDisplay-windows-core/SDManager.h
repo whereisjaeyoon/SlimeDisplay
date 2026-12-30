@@ -5,6 +5,9 @@
 #include "encoder/EncoderManager.h"
 #include "slimedisplay.h"
 
+#include <d3d11.h>
+#include <wrl/client.h>
+
 #include <mutex>
 
 class SDManager {
@@ -23,10 +26,13 @@ public:
         void* user_data);
 
 private:
+    ID3D11Device* ensure_d3d_device_locked();
+
     mutable std::mutex mutex_;
     DisplayManager display_;
     CaptureManager capture_;
     EncoderManager encoder_;
+    Microsoft::WRL::ComPtr<ID3D11Device> d3d_device_;
     SD_EncodedFrameCallback encoded_frame_callback_ = nullptr;
     void* encoded_frame_user_data_ = nullptr;
 };

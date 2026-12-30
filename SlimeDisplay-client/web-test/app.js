@@ -370,7 +370,7 @@ function averageDelayMs(totalDelaySeconds, emittedCount) {
   return `${(totalDelaySeconds / emittedCount * 1000).toFixed(0)} ms`;
 }
 
-function intervalAverageDelayMs(totalDelaySeconds, emittedCount, previousDelay, previousCount) {
+function intervalAverageDelayMs(totalDelaySeconds, emittedCount, previousDelay, previousCount, digits = 0) {
   if (
     !Number.isFinite(totalDelaySeconds) ||
     !Number.isFinite(emittedCount) ||
@@ -379,7 +379,7 @@ function intervalAverageDelayMs(totalDelaySeconds, emittedCount, previousDelay, 
   ) return "—";
   const intervalFrames = emittedCount - previousCount;
   if (intervalFrames <= 0) return "—";
-  return `${((totalDelaySeconds - previousDelay) / intervalFrames * 1000).toFixed(0)} ms`;
+  return `${((totalDelaySeconds - previousDelay) / intervalFrames * 1000).toFixed(digits)} ms`;
 }
 
 function intervalMbps(bytesReceived, timestamp, previousBytes, previousTimestamp) {
@@ -407,11 +407,24 @@ function startReceiverStats() {
       if (peer !== activePeer) return;
 
       let inboundVideo = null;
+      let selectedPairId = null;
+      let activeCandidatePair = null;
+      const candidatePairs = new Map();
       report.forEach((stat) => {
         if (stat.type === "inbound-rtp" && (stat.kind === "video" || stat.mediaType === "video")) {
           inboundVideo = stat;
+        } else if (stat.type === "transport" && stat.selectedCandidatePairId) {
+          selectedPairId = stat.selectedCandidatePairId;
+        } else if (stat.type === "candidate-pair") {
+          candidatePairs.set(stat.id, stat);
+          if (!activeCandidatePair && stat.nominated && stat.state === "succeeded") {
+            activeCandidatePair = stat;
+          }
         }
       });
+      if (selectedPairId && candidatePairs.has(selectedPairId)) {
+        activeCandidatePair = candidatePairs.get(selectedPairId);
+      }
 
       if (!inboundVideo) {
         ui.receiverStats.textContent = "—";
@@ -424,15 +437,27 @@ function startReceiverStats() {
         jitterBufferDelay: inboundVideo.jitterBufferDelay,
         jitterBufferTargetDelay: inboundVideo.jitterBufferTargetDelay,
         jitterBufferMinimumDelay: inboundVideo.jitterBufferMinimumDelay,
+        totalDecodeTime: inboundVideo.totalDecodeTime,
         framesDecoded: inboundVideo.framesDecoded,
         framesDropped: inboundVideo.framesDropped,
         bytesReceived: inboundVideo.bytesReceived,
         timestamp: inboundVideo.timestamp,
       };
       const fps = Number.isFinite(inboundVideo.framesPerSecond) ? inboundVideo.framesPerSecond.toFixed(1) : "—";
+      const rttSeconds = activeCandidatePair?.currentRoundTripTime;
+      const ping = Number.isFinite(rttSeconds) ? `${(rttSeconds * 500).toFixed(1)} ms` : "—";
+      const decodeMs = intervalAverageDelayMs(
+        currentStats.totalDecodeTime,
+        currentStats.framesDecoded,
+        previousStats?.totalDecodeTime,
+        previousStats?.framesDecoded,
+        1
+      );
       const jitter = Number.isFinite(inboundVideo.jitter) ? `${(inboundVideo.jitter * 1000).toFixed(0)} ms` : "—";
       ui.receiverStats.textContent = [
         `${fps} FPS`,
+        `Ping ${ping}`,
+        `Decode ${decodeMs}`,
         `JB 1s ${intervalAverageDelayMs(currentStats.jitterBufferDelay, emitted, previousStats?.jitterBufferDelay, previousStats?.emitted)}`,
         `Target ${averageDelayMs(currentStats.jitterBufferTargetDelay, emitted)}`,
         `Min ${averageDelayMs(currentStats.jitterBufferMinimumDelay, emitted)}`,

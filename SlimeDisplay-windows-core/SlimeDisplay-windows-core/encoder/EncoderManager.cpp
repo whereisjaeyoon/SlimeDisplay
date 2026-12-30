@@ -1,6 +1,7 @@
 #include "EncoderManager.h"
 
 #include <windows.h>
+#include <mmsystem.h>
 
 #include <d3d11.h>
 #include <mfapi.h>
@@ -23,7 +24,23 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-constexpr size_t kMaximumQueuedFrames = 3;
+constexpr size_t kMaximumQueuedFrames = 1;
+
+struct TimerResolutionGuard {
+    explicit TimerResolutionGuard(UINT periodMs = 1) noexcept
+        : period_ms_(periodMs), active_(timeBeginPeriod(periodMs) == TIMERR_NOERROR) {}
+    ~TimerResolutionGuard() {
+        if (active_) {
+            timeEndPeriod(period_ms_);
+        }
+    }
+    TimerResolutionGuard(const TimerResolutionGuard&) = delete;
+    TimerResolutionGuard& operator=(const TimerResolutionGuard&) = delete;
+
+private:
+    UINT period_ms_;
+    bool active_;
+};
 struct EncodeTiming {
     std::chrono::steady_clock::time_point enqueued_at;
     std::chrono::steady_clock::time_point dequeued_at;
@@ -386,27 +403,35 @@ HRESULT CreateEncoder(
 }
 
 HRESULT CreateDxgiDeviceManager(
+    ID3D11Device* sharedDevice,
     ComPtr<IMFDXGIDeviceManager>& deviceManager)
 {
-    ComPtr<ID3D11Device> device;
-    HRESULT hr = D3D11CreateDevice(
-        nullptr,
-        D3D_DRIVER_TYPE_HARDWARE,
-        nullptr,
-        D3D11_CREATE_DEVICE_BGRA_SUPPORT |
-            D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-        nullptr,
-        0,
-        D3D11_SDK_VERSION,
-        &device,
-        nullptr,
-        nullptr);
-    if (FAILED(hr)) {
-        return hr;
+    ComPtr<ID3D11Device> device = sharedDevice;
+    if (!device) {
+        HRESULT hr = D3D11CreateDevice(
+            nullptr,
+            D3D_DRIVER_TYPE_HARDWARE,
+            nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT |
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            nullptr,
+            0,
+            D3D11_SDK_VERSION,
+            &device,
+            nullptr,
+            nullptr);
+        if (FAILED(hr)) {
+            return hr;
+        }
+    }
+
+    ComPtr<ID3D10Multithread> multithread;
+    if (SUCCEEDED(device.As(&multithread))) {
+        multithread->SetMultithreadProtected(TRUE);
     }
 
     UINT resetToken = 0;
-    hr = MFCreateDXGIDeviceManager(&resetToken, &deviceManager);
+    HRESULT hr = MFCreateDXGIDeviceManager(&resetToken, &deviceManager);
     if (SUCCEEDED(hr)) {
         hr = deviceManager->ResetDevice(device.Get(), resetToken);
     }
@@ -465,15 +490,101 @@ void ConvertBgraToNv12(
     }
 }
 
+HRESULT CopyGpuNv12ToMemoryBuffer(
+    ID3D11Texture2D* gpuTexture,
+    uint32_t width,
+    uint32_t height,
+    ComPtr<ID3D11Texture2D>& stagingTexture,
+    BYTE* destination)
+{
+    ComPtr<ID3D11Device> device;
+    gpuTexture->GetDevice(&device);
+    ComPtr<ID3D11DeviceContext> context;
+    device->GetImmediateContext(&context);
+
+    if (!stagingTexture) {
+        D3D11_TEXTURE2D_DESC desc{};
+        gpuTexture->GetDesc(&desc);
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        desc.MiscFlags = 0;
+        const HRESULT hr = device->CreateTexture2D(&desc, nullptr, &stagingTexture);
+        if (FAILED(hr)) {
+            return hr;
+        }
+    }
+
+    context->CopyResource(stagingTexture.Get(), gpuTexture);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    const HRESULT hr = context->Map(stagingTexture.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr)) {
+        return hr;
+    }
+
+    const size_t rowBytes = width;
+    const size_t ySize = static_cast<size_t>(width) * height;
+    const auto* source = static_cast<const uint8_t*>(mapped.pData);
+    for (uint32_t row = 0; row < height; ++row) {
+        std::memcpy(
+            destination + static_cast<size_t>(row) * rowBytes,
+            source + static_cast<size_t>(row) * mapped.RowPitch,
+            rowBytes);
+    }
+    const uint8_t* sourceUv = source + static_cast<size_t>(mapped.RowPitch) * height;
+    uint8_t* destinationUv = destination + ySize;
+    for (uint32_t row = 0; row < height / 2; ++row) {
+        std::memcpy(
+            destinationUv + static_cast<size_t>(row) * rowBytes,
+            sourceUv + static_cast<size_t>(row) * mapped.RowPitch,
+            rowBytes);
+    }
+    context->Unmap(stagingTexture.Get(), 0);
+    return S_OK;
+}
+
 HRESULT CreateInputSample(
+    const ComPtr<ID3D11Texture2D>& gpuTexture,
     const std::vector<uint8_t>& pixels,
     bool isNv12,
+    bool usingDxgiManager,
     uint32_t width,
     uint32_t height,
     int64_t presentationTime,
     uint32_t fps,
+    ComPtr<ID3D11Texture2D>& fallbackStagingTexture,
     ComPtr<IMFSample>& sample)
 {
+    if (gpuTexture && usingDxgiManager) {
+        ComPtr<IMFMediaBuffer> buffer;
+        HRESULT hr = MFCreateDXGISurfaceBuffer(
+            __uuidof(ID3D11Texture2D),
+            gpuTexture.Get(),
+            0,
+            FALSE,
+            &buffer);
+        if (SUCCEEDED(hr)) {
+            ComPtr<IMF2DBuffer> buffer2d;
+            if (SUCCEEDED(buffer.As(&buffer2d))) {
+                DWORD contiguousLength = 0;
+                if (SUCCEEDED(buffer2d->GetContiguousLength(&contiguousLength))) {
+                    buffer->SetCurrentLength(contiguousLength);
+                }
+            }
+            hr = MFCreateSample(&sample);
+        }
+        if (SUCCEEDED(hr)) {
+            hr = sample->AddBuffer(buffer.Get());
+        }
+        if (SUCCEEDED(hr)) {
+            hr = sample->SetSampleTime(presentationTime);
+        }
+        if (SUCCEEDED(hr)) {
+            hr = sample->SetSampleDuration(10000000LL / fps);
+        }
+        return hr;
+    }
+
     const size_t ySize = static_cast<size_t>(width) * height;
     const size_t nv12Size = ySize + ySize / 2;
     if (nv12Size > std::numeric_limits<DWORD>::max()) {
@@ -492,7 +603,14 @@ HRESULT CreateInputSample(
         bufferLocked = SUCCEEDED(hr);
     }
     if (SUCCEEDED(hr)) {
-        if (isNv12) {
+        if (gpuTexture) {
+            hr = CopyGpuNv12ToMemoryBuffer(
+                gpuTexture.Get(),
+                width,
+                height,
+                fallbackStagingTexture,
+                destination);
+        } else if (isNv12) {
             if (pixels.size() != nv12Size) {
                 hr = E_INVALIDARG;
             } else {
@@ -740,7 +858,8 @@ EncoderManager::~EncoderManager()
 SD_Result EncoderManager::start(
     uint32_t width,
     uint32_t height,
-    uint32_t fps)
+    uint32_t fps,
+    ID3D11Device* sharedDevice)
 {
     if (width == 0 || height == 0 || fps == 0 ||
         (width & 1) != 0 || (height & 1) != 0) {
@@ -763,7 +882,13 @@ SD_Result EncoderManager::start(
     last_result_ = SD_SUCCESS;
     running_ = true;
     try {
-        worker_ = std::thread(&EncoderManager::run, this, width, height, fps);
+        worker_ = std::thread(
+            &EncoderManager::run,
+            this,
+            width,
+            height,
+            fps,
+            ComPtr<ID3D11Device>(sharedDevice));
     } catch (const std::system_error&) {
         running_ = false;
         return SD_ERROR_INITIALIZATION;
@@ -796,21 +921,31 @@ SD_Result EncoderManager::stop()
 }
 
 SD_Result EncoderManager::enqueue_frame(
-    const std::vector<uint8_t>& pixels,
+    ComPtr<ID3D11Texture2D> gpuTexture,
+    const std::vector<uint8_t>* pixels,
     bool isNv12,
     int64_t presentationTime)
 {
     if (!running_) {
         return SD_SUCCESS;
     }
+    if (!gpuTexture && pixels == nullptr) {
+        return SD_ERROR_INVALID_ARGUMENT;
+    }
 
-    Frame queuedFrame{pixels, isNv12, presentationTime};
+    Frame queuedFrame;
+    queuedFrame.gpu_texture = std::move(gpuTexture);
+    if (!queuedFrame.gpu_texture && pixels != nullptr) {
+        queuedFrame.pixels = *pixels;
+    }
+    queuedFrame.is_nv12 = isNv12;
+    queuedFrame.presentation_time = presentationTime;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!running_) {
             return SD_SUCCESS;
         }
-        if (frames_.size() == kMaximumQueuedFrames) {
+        if (frames_.size() >= kMaximumQueuedFrames) {
             frames_.pop_front();
             ++dropped_frames_;
         }
@@ -845,8 +980,13 @@ void EncoderManager::signal_start(SD_Result result)
     condition_.notify_all();
 }
 
-void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
+void EncoderManager::run(
+    uint32_t width,
+    uint32_t height,
+    uint32_t fps,
+    ComPtr<ID3D11Device> sharedDevice)
 {
+    TimerResolutionGuard timerResolutionGuard;
     const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool uninitializeCom = SUCCEEDED(comResult);
     if (FAILED(comResult) && comResult != RPC_E_CHANGED_MODE) {
@@ -874,7 +1014,7 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
     const bool forceSafeHardware = ForceSafeHardwareEncoderEnabled();
     if (allowHardware &&
         !forceSafeHardware &&
-        FAILED(CreateDxgiDeviceManager(deviceManager))) {
+        FAILED(CreateDxgiDeviceManager(sharedDevice.Get(), deviceManager))) {
         deviceManager.Reset();
     }
     hr = CreateEncoder(
@@ -887,6 +1027,8 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
         transform,
         isAsync,
         usedHardware);
+    bool usingDxgiManager =
+        usedHardware && !forceSafeHardware && deviceManager != nullptr;
     if (SUCCEEDED(hr)) {
         hr = transform->ProcessMessage(
             MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
@@ -916,6 +1058,7 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
     hr = run_encode_loop(
         transform.Get(),
         isAsync,
+        usingDxgiManager,
         width,
         height,
         fps,
@@ -956,9 +1099,11 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
                     0);
             }
             if (SUCCEEDED(hr)) {
+                usingDxgiManager = false;
                 hr = run_encode_loop(
                     transform.Get(),
                     isAsync,
+                    usingDxgiManager,
                     width,
                     height,
                     fps,
@@ -1000,9 +1145,11 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
                 0);
         }
         if (SUCCEEDED(hr)) {
+            usingDxgiManager = false;
             hr = run_encode_loop(
                 transform.Get(),
                 isAsync,
+                usingDxgiManager,
                 width,
                 height,
                 fps,
@@ -1033,6 +1180,7 @@ void EncoderManager::run(uint32_t width, uint32_t height, uint32_t fps)
 long EncoderManager::run_encode_loop(
     void* transformPtr,
     bool isAsync,
+    bool usingDxgiManager,
     uint32_t width,
     uint32_t height,
     uint32_t fps,
@@ -1041,6 +1189,7 @@ long EncoderManager::run_encode_loop(
     auto* transform = static_cast<IMFTransform*>(transformPtr);
     HRESULT hr = S_OK;
     std::map<int64_t, EncodeTiming> encodeTimings;
+    ComPtr<ID3D11Texture2D> fallbackStagingTexture;
     if (isAsync) {
         ComPtr<IMFMediaEventGenerator> eventGenerator;
         hr = transform->QueryInterface(IID_PPV_ARGS(&eventGenerator));
@@ -1123,12 +1272,15 @@ long EncoderManager::run_encode_loop(
             if (haveFrame) {
                 ComPtr<IMFSample> inputSample;
                 hr = CreateInputSample(
+                    frame.gpu_texture,
                     frame.pixels,
                     frame.is_nv12,
+                    usingDxgiManager,
                     width,
                     height,
                     frame.presentation_time,
                     fps,
+                    fallbackStagingTexture,
                     inputSample);
                 const auto encodeStartedAt = std::chrono::steady_clock::now();
                 const auto encodeStartedWallClock =
@@ -1202,12 +1354,15 @@ long EncoderManager::run_encode_loop(
 
             ComPtr<IMFSample> inputSample;
             hr = CreateInputSample(
+                frame.gpu_texture,
                 frame.pixels,
                 frame.is_nv12,
+                usingDxgiManager,
                 width,
                 height,
                 frame.presentation_time,
                 fps,
+                fallbackStagingTexture,
                 inputSample);
             if (SUCCEEDED(hr)) {
                 const auto encodeStartedAt = std::chrono::steady_clock::now();
