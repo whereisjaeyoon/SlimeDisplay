@@ -1,5 +1,5 @@
 #define MyAppName "SlimeDisplay"
-#define MyAppVersion "0.1.3"
+#define MyAppVersion "0.1.4"
 #define MyAppPublisher "WhereIsJaeyoon"
 #define MyAppURL "https://github.com/whereisjaeyoon/SlimeDisplay"
 #define MyAppExeName "slime-display-starter.exe"
