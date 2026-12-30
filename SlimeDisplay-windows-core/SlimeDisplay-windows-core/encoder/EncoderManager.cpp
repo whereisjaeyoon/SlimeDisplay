@@ -230,7 +230,7 @@ void ApplyCodecSettings(
     codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &value);
     value.ulVal = maxBitRate;
     codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &value);
-    value.ulVal = averageBitRate / 4;
+    value.ulVal = averageBitRate / 8;
     codecApi->SetValue(&CODECAPI_AVEncCommonBufferSize, &value);
 
     value.ulVal = (std::max)(fps * 2, 1u);
