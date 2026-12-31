@@ -21,9 +21,16 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     SPDRP_HARDWAREID, SP_CLASSINSTALL_HEADER, SP_DEVINFO_DATA, SP_DEVINSTALL_PARAMS_W,
     SP_PROPCHANGE_PARAMS,
 };
+use windows_sys::Win32::Devices::Display::{
+    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig, SetDisplayConfig,
+    DISPLAYCONFIG_ADAPTER_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
+    DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
+    DISPLAYCONFIG_TARGET_DEVICE_NAME, QDC_ALL_PATHS, SDC_ALLOW_CHANGES, SDC_APPLY,
+    SDC_SAVE_TO_DATABASE, SDC_TOPOLOGY_EXTEND, SDC_USE_SUPPLIED_DISPLAY_CONFIG,
+};
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS,
-    INVALID_HANDLE_VALUE, WIN32_ERROR,
+    ERROR_SUCCESS, INVALID_HANDLE_VALUE, LUID, WIN32_ERROR,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     EnumDisplayDevicesW, EnumDisplaySettingsExW, DEVMODEW, DISPLAY_DEVICEW,
@@ -345,8 +352,11 @@ fn wait_until_ready(filter: &VddFilter, timeout: Duration) -> Result<(), VddErro
     loop {
         let dev_set = DeviceInfoSet::display_present()?;
         if let Ok(found) = find_matching_device(&dev_set, filter) {
-            if found.info.is_enabled && is_display_attached(filter) {
-                return Ok(());
+            if found.info.is_enabled {
+                ensure_vdd_extended(filter);
+                if is_display_attached(filter) {
+                    return Ok(());
+                }
             }
         }
         if Instant::now() >= deadline {
@@ -354,6 +364,167 @@ fn wait_until_ready(filter: &VddFilter, timeout: Duration) -> Result<(), VddErro
         }
         thread::sleep(ENABLE_POLL_INTERVAL);
     }
+}
+
+const DISPLAYCONFIG_PATH_ACTIVE: u32 = 0x0000_0001;
+const DISPLAYCONFIG_PATH_MODE_IDX_INVALID: u32 = 0xFFFF_FFFF;
+
+fn same_luid(left: LUID, right: LUID) -> bool {
+    left.LowPart == right.LowPart && left.HighPart == right.HighPart
+}
+
+fn matches_vdd_text(filter: &VddFilter, text: &str) -> bool {
+    let hw_match = filter
+        .hardware_id_pattern
+        .as_deref()
+        .is_some_and(|p| contains_ascii_case_insensitive(text, p));
+    let name_match = filter
+        .friendly_name
+        .as_deref()
+        .is_some_and(|n| contains_ascii_case_insensitive(text, n));
+
+    hw_match
+        || name_match
+        || contains_ascii_case_insensitive(text, "MTT1337")
+        || contains_ascii_case_insensitive(text, "VDD by MTT")
+}
+
+fn is_vdd_display_path(path: &DISPLAYCONFIG_PATH_INFO, filter: &VddFilter) -> bool {
+    let mut target_name: DISPLAYCONFIG_TARGET_DEVICE_NAME = unsafe { std::mem::zeroed() };
+    target_name.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+    target_name.header.size = size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32;
+    target_name.header.adapterId = path.targetInfo.adapterId;
+    target_name.header.id = path.targetInfo.id;
+    if unsafe { DisplayConfigGetDeviceInfo(&mut target_name.header) } == ERROR_SUCCESS as i32 {
+        let friendly = utf16_slice_to_string(&target_name.monitorFriendlyDeviceName);
+        let device_path = utf16_slice_to_string(&target_name.monitorDevicePath);
+        if matches_vdd_text(filter, &friendly) || matches_vdd_text(filter, &device_path) {
+            return true;
+        }
+    }
+
+    let mut adapter_name: DISPLAYCONFIG_ADAPTER_NAME = unsafe { std::mem::zeroed() };
+    adapter_name.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME;
+    adapter_name.header.size = size_of::<DISPLAYCONFIG_ADAPTER_NAME>() as u32;
+    adapter_name.header.adapterId = path.targetInfo.adapterId;
+    if unsafe { DisplayConfigGetDeviceInfo(&mut adapter_name.header) } == ERROR_SUCCESS as i32 {
+        let adapter_path = utf16_slice_to_string(&adapter_name.adapterDevicePath);
+        if matches_vdd_text(filter, &adapter_path) {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn ensure_vdd_extended(filter: &VddFilter) {
+    let mut path_count: u32 = 0;
+    let mut mode_count: u32 = 0;
+    if unsafe { GetDisplayConfigBufferSizes(QDC_ALL_PATHS, &mut path_count, &mut mode_count) }
+        != ERROR_SUCCESS
+        || path_count == 0
+    {
+        return;
+    }
+
+    let mut all_paths: Vec<DISPLAYCONFIG_PATH_INFO> =
+        vec![unsafe { std::mem::zeroed() }; path_count as usize];
+    let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> =
+        vec![unsafe { std::mem::zeroed() }; mode_count as usize];
+    if unsafe {
+        QueryDisplayConfig(
+            QDC_ALL_PATHS,
+            &mut path_count,
+            all_paths.as_mut_ptr(),
+            &mut mode_count,
+            modes.as_mut_ptr(),
+            null_mut(),
+        )
+    } != ERROR_SUCCESS
+    {
+        return;
+    }
+    all_paths.truncate(path_count as usize);
+    modes.truncate(mode_count as usize);
+
+    let mut active_paths: Vec<DISPLAYCONFIG_PATH_INFO> = all_paths
+        .iter()
+        .copied()
+        .filter(|p| (p.flags & DISPLAYCONFIG_PATH_ACTIVE) != 0)
+        .collect();
+
+    let vdd_active_idx = active_paths
+        .iter()
+        .position(|p| is_vdd_display_path(p, filter));
+
+    let vdd_idx = match vdd_active_idx {
+        Some(idx) => idx,
+        None => {
+            let Some(candidate) = all_paths
+                .iter()
+                .copied()
+                .find(|p| p.targetInfo.targetAvailable != 0 && is_vdd_display_path(p, filter))
+            else {
+                return;
+            };
+            active_paths.push(candidate);
+            active_paths.len() - 1
+        }
+    };
+
+    let was_inactive = (active_paths[vdd_idx].flags & DISPLAYCONFIG_PATH_ACTIVE) == 0;
+    let vdd_source = active_paths[vdd_idx].sourceInfo;
+    let is_cloned = active_paths.iter().enumerate().any(|(i, p)| {
+        i != vdd_idx
+            && same_luid(p.sourceInfo.adapterId, vdd_source.adapterId)
+            && p.sourceInfo.id == vdd_source.id
+    });
+
+    if !was_inactive && !is_cloned {
+        return;
+    }
+
+    if is_cloned {
+        let mut new_source_id: u32 = 0;
+        while active_paths.iter().enumerate().any(|(i, p)| {
+            i != vdd_idx
+                && same_luid(p.sourceInfo.adapterId, vdd_source.adapterId)
+                && p.sourceInfo.id == new_source_id
+        }) {
+            new_source_id += 1;
+        }
+        active_paths[vdd_idx].sourceInfo.id = new_source_id;
+    }
+
+    active_paths[vdd_idx].sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    active_paths[vdd_idx].flags |= DISPLAYCONFIG_PATH_ACTIVE;
+
+    let result = unsafe {
+        SetDisplayConfig(
+            active_paths.len() as u32,
+            active_paths.as_mut_ptr(),
+            modes.len() as u32,
+            modes.as_mut_ptr(),
+            SDC_APPLY
+                | SDC_USE_SUPPLIED_DISPLAY_CONFIG
+                | SDC_ALLOW_CHANGES
+                | SDC_SAVE_TO_DATABASE,
+        )
+    };
+    if result != ERROR_SUCCESS as i32 {
+        unsafe {
+            SetDisplayConfig(0, null_mut(), 0, null_mut(), SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+        }
+    }
+}
+
+fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    haystack
+        .to_ascii_lowercase()
+        .contains(&needle.to_ascii_lowercase())
 }
 
 fn is_display_attached(filter: &VddFilter) -> bool {
