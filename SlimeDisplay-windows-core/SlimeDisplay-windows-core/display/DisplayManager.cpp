@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cwctype>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -30,6 +31,135 @@ uint64_t GetStableDisplayId(const std::wstring& deviceId)
         hash *= 1099511628211ULL;
     }
     return hash == 0 ? 1 : hash;
+}
+
+bool SameLuid(const LUID& left, const LUID& right)
+{
+    return left.LowPart == right.LowPart && left.HighPart == right.HighPart;
+}
+
+bool IsVddDisplayPath(const DISPLAYCONFIG_PATH_INFO& path)
+{
+    DISPLAYCONFIG_TARGET_DEVICE_NAME targetName{};
+    targetName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+    targetName.header.size = sizeof(targetName);
+    targetName.header.adapterId = path.targetInfo.adapterId;
+    targetName.header.id = path.targetInfo.id;
+    if (DisplayConfigGetDeviceInfo(&targetName.header) == ERROR_SUCCESS) {
+        if (ContainsInsensitive(targetName.monitorDevicePath, L"MTTVDD") ||
+            ContainsInsensitive(
+                targetName.monitorFriendlyDeviceName,
+                L"Virtual Display Driver")) {
+            return true;
+        }
+    }
+
+    DISPLAYCONFIG_ADAPTER_NAME adapterName{};
+    adapterName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME;
+    adapterName.header.size = sizeof(adapterName);
+    adapterName.header.adapterId = path.targetInfo.adapterId;
+    if (DisplayConfigGetDeviceInfo(&adapterName.header) == ERROR_SUCCESS) {
+        if (ContainsInsensitive(adapterName.adapterDevicePath, L"MTTVDD")) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void EnsureVirtualDisplayExtended()
+{
+    UINT32 pathCount = 0;
+    UINT32 modeCount = 0;
+    if (GetDisplayConfigBufferSizes(
+            QDC_ONLY_ACTIVE_PATHS,
+            &pathCount,
+            &modeCount) != ERROR_SUCCESS ||
+        pathCount == 0) {
+        return;
+    }
+
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
+    if (QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &pathCount,
+            paths.data(),
+            &modeCount,
+            modes.data(),
+            nullptr) != ERROR_SUCCESS) {
+        return;
+    }
+    paths.resize(pathCount);
+    modes.resize(modeCount);
+
+    size_t vddPathIndex = paths.size();
+    for (size_t i = 0; i < paths.size(); ++i) {
+        if (IsVddDisplayPath(paths[i])) {
+            vddPathIndex = i;
+            break;
+        }
+    }
+    if (vddPathIndex == paths.size()) {
+        return;
+    }
+
+    const auto& vddSource = paths[vddPathIndex].sourceInfo;
+    bool isCloned = false;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        if (i == vddPathIndex) {
+            continue;
+        }
+        if (SameLuid(paths[i].sourceInfo.adapterId, vddSource.adapterId) &&
+            paths[i].sourceInfo.id == vddSource.id) {
+            isCloned = true;
+            break;
+        }
+    }
+    if (!isCloned) {
+        return;
+    }
+
+    UINT32 newSourceId = 0;
+    for (;; ++newSourceId) {
+        bool inUse = false;
+        for (size_t i = 0; i < paths.size(); ++i) {
+            if (i == vddPathIndex) {
+                continue;
+            }
+            if (SameLuid(paths[i].sourceInfo.adapterId, vddSource.adapterId) &&
+                paths[i].sourceInfo.id == newSourceId) {
+                inUse = true;
+                break;
+            }
+        }
+        if (!inUse) {
+            break;
+        }
+    }
+
+    paths[vddPathIndex].sourceInfo.id = newSourceId;
+    paths[vddPathIndex].sourceInfo.modeInfoIdx =
+        DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    paths[vddPathIndex].flags |= DISPLAYCONFIG_PATH_ACTIVE;
+
+    const LONG result = SetDisplayConfig(
+        static_cast<UINT32>(paths.size()),
+        paths.data(),
+        static_cast<UINT32>(modes.size()),
+        modes.data(),
+        SDC_APPLY |
+            SDC_USE_SUPPLIED_DISPLAY_CONFIG |
+            SDC_ALLOW_CHANGES |
+            SDC_SAVE_TO_DATABASE);
+    if (result != ERROR_SUCCESS) {
+        SetDisplayConfig(
+            0,
+            nullptr,
+            0,
+            nullptr,
+            SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+    }
 }
 
 bool FindVirtualDisplay(
@@ -108,6 +238,8 @@ SD_Result DisplayManager::create_virtual_display(
     if (has_virtual_display_) {
         return SD_ERROR_INVALID_STATE;
     }
+
+    EnsureVirtualDisplayExtended();
 
     std::wstring deviceName;
     std::wstring monitorDeviceId;
