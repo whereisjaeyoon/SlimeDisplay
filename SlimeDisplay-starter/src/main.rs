@@ -41,7 +41,71 @@ fn disable_windows_vdd() {
     }
 }
 
+#[cfg(windows)]
+fn ensure_vdd_settings_file(inf_dir: Option<&std::path::Path>) {
+    let target_dir = std::path::Path::new(r"C:\VirtualDisplayDriver");
+    let target_file = target_dir.join("vdd_settings.xml");
+    if target_file.exists() {
+        return;
+    }
+
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("vdd_settings.xml"));
+        }
+    }
+    if let Some(dir) = inf_dir {
+        candidates.push(dir.join("vdd_settings.xml"));
+    }
+
+    if let Some(source) = candidates.into_iter().find(|p| p.is_file()) {
+        if std::fs::create_dir_all(target_dir).is_ok() {
+            let _ = std::fs::copy(source, target_file);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn install_windows_vdd_from_inf(inf_path: &std::path::Path) -> Result<bool, String> {
+    ensure_vdd_settings_file(inf_path.parent());
+    let vdd = slime_display_windows_vdd_manager::VddManager::new();
+    match vdd.install_driver(inf_path) {
+        Ok(()) => Ok(false),
+        Err(slime_display_windows_vdd_manager::VddError::RebootRequired) => Ok(true),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+#[cfg(windows)]
+fn resolve_bundled_vdd_inf() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let inf = exe.parent()?.join("vdd").join("MttVDD.inf");
+    inf.is_file().then_some(inf)
+}
+
 fn main() -> eframe::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut args = std::env::args_os();
+        let _ = args.next();
+        if let Some(flag) = args.next() {
+            if flag == "--install-vdd" {
+                let inf_path = args
+                    .next()
+                    .map(PathBuf::from)
+                    .or_else(resolve_bundled_vdd_inf);
+                let code = match inf_path {
+                    Some(path) => match install_windows_vdd_from_inf(&path) {
+                        Ok(_) => 0,
+                        Err(_) => 1,
+                    },
+                    None => 1,
+                };
+                std::process::exit(code);
+            }
+        }
+    }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png"))
         .expect("invalid starter icon PNG");
 
@@ -227,6 +291,25 @@ impl StarterApp {
 
     #[cfg(windows)]
     fn install_vdd(&mut self) {
+        if let Some(inf_path) = resolve_bundled_vdd_inf() {
+            match install_windows_vdd_from_inf(&inf_path) {
+                Ok(reboot_required) => {
+                    self.vdd_installed = is_windows_vdd_installed();
+                    self.status_text = if reboot_required {
+                        "VDD installed (reboot may be required)".to_owned()
+                    } else {
+                        "VDD installed".to_owned()
+                    };
+                    self.is_error = false;
+                }
+                Err(err) => {
+                    self.status_text = format!("VDD install failed: {err}");
+                    self.is_error = true;
+                }
+            }
+            return;
+        }
+
         let cmd = Command::new("cmd")
             .args([
                 "/C",

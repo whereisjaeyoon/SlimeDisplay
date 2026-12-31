@@ -2,18 +2,24 @@
 
 use std::collections::BTreeSet;
 use std::mem::size_of;
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_Get_DevNode_Status, SetupDiCallClassInstaller, SetupDiDestroyDeviceInfoList,
-    SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDeviceInstallParamsW,
-    SetupDiGetDeviceInstanceIdW, SetupDiGetDeviceRegistryPropertyW, SetupDiSetClassInstallParamsW,
-    CM_PROB_DISABLED, CR_SUCCESS, DICS_DISABLE, DICS_ENABLE, DICS_FLAG_GLOBAL, DIF_PROPERTYCHANGE,
-    DIGCF_PRESENT, DI_NEEDREBOOT, DI_NEEDRESTART, DN_HAS_PROBLEM, DN_STARTED,
-    GUID_DEVCLASS_DISPLAY, HDEVINFO, SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME, SPDRP_HARDWAREID,
-    SP_CLASSINSTALL_HEADER, SP_DEVINFO_DATA, SP_DEVINSTALL_PARAMS_W, SP_PROPCHANGE_PARAMS,
+    CM_Get_DevNode_Status, SetupDiCallClassInstaller, SetupDiCreateDeviceInfoList,
+    SetupDiCreateDeviceInfoW, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
+    SetupDiGetClassDevsW, SetupDiGetDeviceInstallParamsW, SetupDiGetDeviceInstanceIdW,
+    SetupDiGetDeviceRegistryPropertyW, SetupDiGetINFClassW, SetupDiSetClassInstallParamsW,
+    SetupDiSetDeviceRegistryPropertyW, UpdateDriverForPlugAndPlayDevicesW, CM_PROB_DISABLED,
+    CR_SUCCESS, DICD_GENERATE_ID, DICS_DISABLE, DICS_ENABLE, DICS_FLAG_GLOBAL,
+    DIF_PROPERTYCHANGE, DIF_REGISTERDEVICE, DIF_REMOVE, DIGCF_PRESENT, DI_NEEDREBOOT,
+    DI_NEEDRESTART, DN_HAS_PROBLEM, DN_STARTED, GUID_DEVCLASS_DISPLAY, HDEVINFO,
+    INSTALLFLAG_FORCE, MAX_CLASS_NAME_LEN, SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME,
+    SPDRP_HARDWAREID, SP_CLASSINSTALL_HEADER, SP_DEVINFO_DATA, SP_DEVINSTALL_PARAMS_W,
+    SP_PROPCHANGE_PARAMS,
 };
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS,
@@ -144,6 +150,112 @@ impl VddBackend for Win32VddBackend {
         }
 
         Ok(modes.into_iter().collect())
+    }
+
+    fn install_driver(&self, filter: &VddFilter, inf_path: &Path) -> Result<(), VddError> {
+        match self.status(filter) {
+            Ok(_) => return Ok(()),
+            Err(VddError::NotInstalled) => {}
+            Err(err) => return Err(err),
+        }
+
+        if !inf_path.is_file() {
+            return Err(VddError::NotInstalled);
+        }
+
+        let inf_wide: Vec<u16> = inf_path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let hw_id_wide: Vec<u16> = "Root\\MttVDD\0".encode_utf16().collect();
+        let mut hw_id_multi_sz: Vec<u16> = "Root\\MttVDD\0\0".encode_utf16().collect();
+
+        let mut class_guid = unsafe { std::mem::zeroed() };
+        let mut class_name = vec![0u16; MAX_CLASS_NAME_LEN as usize];
+        let inf_ok = unsafe {
+            SetupDiGetINFClassW(
+                inf_wide.as_ptr(),
+                &mut class_guid,
+                class_name.as_mut_ptr(),
+                class_name.len() as u32,
+                null_mut(),
+            )
+        };
+        if inf_ok == 0 {
+            return Err(map_win32_error("SetupDiGetINFClassW", last_error()));
+        }
+
+        let handle = unsafe { SetupDiCreateDeviceInfoList(&class_guid, null_mut()) };
+        if handle == INVALID_HANDLE_VALUE as isize {
+            return Err(map_win32_error("SetupDiCreateDeviceInfoList", last_error()));
+        }
+        let dev_set = DeviceInfoSet(handle);
+
+        let mut dev_info: SP_DEVINFO_DATA = unsafe { std::mem::zeroed() };
+        dev_info.cbSize = size_of::<SP_DEVINFO_DATA>() as u32;
+        let create_ok = unsafe {
+            SetupDiCreateDeviceInfoW(
+                dev_set.handle(),
+                class_name.as_ptr(),
+                &class_guid,
+                null(),
+                null_mut(),
+                DICD_GENERATE_ID,
+                &mut dev_info,
+            )
+        };
+        if create_ok == 0 {
+            return Err(map_win32_error("SetupDiCreateDeviceInfoW", last_error()));
+        }
+
+        let prop_bytes_len = hw_id_multi_sz.len() * size_of::<u16>();
+        let prop_ok = unsafe {
+            SetupDiSetDeviceRegistryPropertyW(
+                dev_set.handle(),
+                &mut dev_info,
+                SPDRP_HARDWAREID,
+                hw_id_multi_sz.as_mut_ptr() as *const u8,
+                prop_bytes_len as u32,
+            )
+        };
+        if prop_ok == 0 {
+            return Err(map_win32_error(
+                "SetupDiSetDeviceRegistryPropertyW",
+                last_error(),
+            ));
+        }
+
+        let reg_ok = unsafe {
+            SetupDiCallClassInstaller(DIF_REGISTERDEVICE, dev_set.handle(), &dev_info)
+        };
+        if reg_ok == 0 {
+            return Err(map_win32_error("SetupDiCallClassInstaller", last_error()));
+        }
+
+        let mut reboot_required = 0i32;
+        let update_ok = unsafe {
+            UpdateDriverForPlugAndPlayDevicesW(
+                null_mut(),
+                hw_id_wide.as_ptr(),
+                inf_wide.as_ptr(),
+                INSTALLFLAG_FORCE,
+                &mut reboot_required,
+            )
+        };
+        if update_ok == 0 {
+            let err = last_error();
+            unsafe {
+                SetupDiCallClassInstaller(DIF_REMOVE, dev_set.handle(), &dev_info);
+            }
+            return Err(map_win32_error("UpdateDriverForPlugAndPlayDevicesW", err));
+        }
+
+        if reboot_required != 0 {
+            return Err(VddError::RebootRequired);
+        }
+
+        Ok(())
     }
 }
 

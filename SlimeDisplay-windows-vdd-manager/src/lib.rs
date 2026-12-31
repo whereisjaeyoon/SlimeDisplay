@@ -128,6 +128,13 @@ pub trait VddBackend {
     fn status(&self, filter: &VddFilter) -> Result<VddDeviceInfo, VddError>;
     fn set_enabled(&self, filter: &VddFilter, enable: bool) -> Result<(), VddError>;
     fn supported_modes(&self, filter: &VddFilter) -> Result<Vec<VddDisplayMode>, VddError>;
+    fn install_driver(
+        &self,
+        _filter: &VddFilter,
+        _inf_path: &std::path::Path,
+    ) -> Result<(), VddError> {
+        Err(VddError::UnsupportedPlatform)
+    }
 }
 
 /// Fallback backend for non-Windows platforms.
@@ -248,6 +255,13 @@ impl<B: VddBackend> VddManager<B> {
     /// Lists unique `(width, height, refresh_rate)` modes currently exposed by the active VDD.
     pub fn supported_modes(&self) -> Result<Vec<VddDisplayMode>, VddError> {
         self.backend.supported_modes(&self.filter)
+    }
+
+    /// Installs the VDD PnP device and driver from `inf_path` if not already installed.
+    ///
+    /// Requires administrator privileges on Windows.
+    pub fn install_driver(&self, inf_path: &std::path::Path) -> Result<(), VddError> {
+        self.backend.install_driver(&self.filter, inf_path)
     }
 }
 
